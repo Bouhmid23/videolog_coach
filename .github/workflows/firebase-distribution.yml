@@ -77,6 +77,46 @@ jobs:
       - name: Run unit tests
         run: flutter test --no-pub
 
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift || true
+          df -h /
+
+      - name: Cache Android SDK platform & NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/28.2.13676358
+            /usr/local/lib/android/sdk/platforms/android-37
+          key: android-sdk-37-ndk-28.2.13676358-${{ runner.os }}
+
+      - name: Ensure Android SDK platform 37 & NDK 28.2.13676358
+        run: |
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+          install_pkg() {
+            local pkg="$1"
+            for attempt in 1 2 3; do
+              rm -rf "$ANDROID_SDK_DIR/.temp" "$ANDROID_SDK_DIR/.downloadIntermediates"
+              if "$SDKMANAGER" --install "$pkg"; then
+                return 0
+              fi
+              echo "sdkmanager failed for $pkg (attempt $attempt/3), retrying..."
+              sleep 5
+            done
+            return 1
+          }
+
+          if [ ! -d "$ANDROID_SDK_DIR/platforms/android-37" ]; then
+            install_pkg "platforms;android-37"
+          fi
+          if [ ! -d "$ANDROID_SDK_DIR/ndk/28.2.13676358" ]; then
+            install_pkg "ndk;28.2.13676358"
+          fi
+          ls -la "$ANDROID_SDK_DIR/ndk/28.2.13676358"
+
       - name: Decode keystore
         run: |
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/upload-keystore.jks
