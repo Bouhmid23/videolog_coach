@@ -127,7 +127,7 @@ void main() {
             apiService: harness.api,
             accountController: harness.account,
             authService: harness.auth,
-            tabsOverride: List.generate(4, (i) {
+            tabsOverride: List.generate(3, (i) {
               return Builder(
                 builder: (_) {
                   builtTabs.add(i);
@@ -152,8 +152,8 @@ void main() {
       expect(find.text('3'), findsOneWidget); // badge notifications
       expect(builtTabs, {0}); // montage paresseux
 
-      // Navigation vers Activités (onglet 2)
-      await tester.tap(find.text('Activités'));
+      // Navigation vers Sessions (onglet 2)
+      await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
       expect(builtTabs, {0, 2});
 
@@ -166,7 +166,7 @@ void main() {
       expect(find.byType(NavigationBar), findsNothing);
     });
 
-    testWidgets('Header unifié ouvre AccountSettingsSheet avec Seuils FTP/LTHR et Profil RGPD', (tester) async {
+    testWidgets('Header unifié ouvre AccountSettingsSheet avec Profil RGPD et Clubs', (tester) async {
       final harness = (await tester.runAsync(_buildShellHarness))!;
       await tester.binding.setSurfaceSize(const Size(420, 820));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -184,7 +184,6 @@ void main() {
                   SizedBox(),
                   SizedBox(),
                   SizedBox(),
-                  SizedBox(),
                 ],
               ),
             ),
@@ -198,7 +197,7 @@ void main() {
 
       expect(find.text('Alice Martin'), findsOneWidget);
       expect(find.text('Profil sportif & RGPD'), findsOneWidget);
-      expect(find.text('Seuils d\'entraînement (FTP / LTHR)'), findsOneWidget);
+      expect(find.text('Seuils d\'entraînement (FTP / LTHR)'), findsNothing);
       expect(find.text('Mes clubs, coachs & invitations'), findsOneWidget);
       expect(find.text('Se déconnecter'), findsOneWidget);
     });
@@ -288,7 +287,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('Activités'));
+      await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });

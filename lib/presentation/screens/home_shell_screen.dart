@@ -442,7 +442,7 @@ class _HomeShellScreenState extends State<HomeShellScreen>
   Widget build(BuildContext context) {
     final tabContent = IndexedStack(
       index: _currentIndex,
-      children: List<Widget>.generate(4, (index) {
+      children: List<Widget>.generate(3, (index) {
         return AnimatedOpacity(
           opacity: _currentIndex == index ? 1.0 : 0.0,
           duration: const Duration(milliseconds: 160),
@@ -503,20 +503,12 @@ class _HomeShellScreenState extends State<HomeShellScreen>
                           label: Text('Aujourd\'hui'),
                         ),
                         NavigationRailDestination(
-                          icon: Icon(Icons.directions_bike_outlined),
-                          selectedIcon: Icon(
-                            Icons.directions_bike_rounded,
-                            color: LKColors.primary,
-                          ),
-                          label: Text('Activités'),
-                        ),
-                        NavigationRailDestination(
                           icon: Icon(Icons.videocam_outlined),
                           selectedIcon: Icon(
                             Icons.videocam_rounded,
                             color: LKColors.primary,
                           ),
-                          label: Text('Vidéo'),
+                          label: Text('Sessions'),
                         ),
                       ],
                     ),
