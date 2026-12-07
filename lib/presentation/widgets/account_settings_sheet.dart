@@ -8,7 +8,6 @@ import '../../theme.dart';
 import '../utils/ui_utils.dart';
 import 'athlete_profile_sheet.dart';
 import 'organization_hub_sheet.dart';
-import 'thresholds_sheet.dart';
 
 /// Ouvre la feuille unifiée Compte & Réglages depuis le header global.
 Future<void> showAccountSettingsSheet(
@@ -79,7 +78,7 @@ class AccountSettingsSheet extends StatelessWidget {
     final activeMembership = _account.activeMembership;
     final orgId = _account.activeOrgId;
     final uid = _account.uid;
-    final canOpenThresholds =
+    final _ =
         orgId != null && orgId.isNotEmpty && uid.isNotEmpty;
 
     return SafeArea(
@@ -175,7 +174,7 @@ class AccountSettingsSheet extends StatelessWidget {
                   iconColor: LKColors.primary,
                   title: 'Profil sportif & RGPD',
                   subtitle: _account.hasHealthConsent
-                      ? 'FC, poids, sports & consentement santé actif'
+                      ? 'FC, poids & consentement santé actif'
                       : 'Profil physique & consentement santé',
                   onTap: () async {
                     final navigator = Navigator.of(context);
@@ -186,31 +185,6 @@ class AccountSettingsSheet extends StatelessWidget {
                       onChanged?.call();
                     }
                   },
-                ),
-                _AccountActionTile(
-                  icon: Icons.speed_rounded,
-                  iconColor: LKColors.secondary,
-                  title: 'Seuils d\'entraînement (FTP / LTHR)',
-                  subtitle: canOpenThresholds
-                      ? 'Zones de puissance Coggan & cardiaques Friel'
-                      : 'Sélectionnez un club actif pour éditer vos seuils',
-                  enabled: canOpenThresholds,
-                  onTap: canOpenThresholds
-                      ? () async {
-                          final navigator = Navigator.of(context);
-                          final rootContext = navigator.context;
-                          navigator.pop();
-                          final updated = await showThresholdsSheet(
-                            rootContext,
-                            orgId: orgId,
-                            uid: uid,
-                            apiService: _api,
-                          );
-                          if (updated != null) {
-                            onChanged?.call();
-                          }
-                        }
-                      : null,
                 ),
                 _AccountActionTile(
                   icon: Icons.apartment_rounded,
@@ -271,9 +245,8 @@ class _AccountActionTile extends StatelessWidget {
     this.subtitle,
     this.titleColor,
     this.trailingBadge,
-    this.enabled = true,
     this.onTap,
-  });
+  }) : enabled = true;
 
   final IconData icon;
   final Color iconColor;
@@ -306,7 +279,7 @@ class _AccountActionTile extends StatelessWidget {
       ),
       title: Text(
         title,
-        style: UIUtils.bodyLarge(context).copyWith(
+        style: UIUtils.bodyMedium(context).copyWith(
           color: enabled ? (titleColor ?? LKColors.textPrimary) : LKColors.textHint,
           fontWeight: FontWeight.w600,
         ),

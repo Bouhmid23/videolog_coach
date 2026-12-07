@@ -6,8 +6,8 @@ import '../../data/account_models.dart';
 import '../../theme.dart';
 import '../utils/ui_utils.dart';
 
-/// Affiche les invitations in-app reçues (`/v1/me/invitations`) avec
-/// actions « Accepter » et « Refuser » en un clic.
+/// Affiche les invitations in-app reçues (`/v1/me/invitations`),
+/// avec une carte par invitation et les boutons « Accepter » et « Refuser ».
 class PendingInvitationsCard extends StatefulWidget {
   const PendingInvitationsCard({
     required this.invitations,
@@ -25,12 +25,78 @@ class PendingInvitationsCard extends StatefulWidget {
     required InAppInvitation invitation,
   })? onInvitationHandled;
 
+  /// Formule le texte principal de la carte d'invitation.
+  static String titleFor(InAppInvitation inv) {
+    final inviter = inv.inviterName?.trim() ?? '';
+    if (inviter.isNotEmpty) {
+      return '$inviter vous invite à rejoindre ${inv.orgName}';
+    }
+    return 'Vous êtes invité à rejoindre ${inv.orgName}';
+  }
+
+  /// Traduit en français clair les erreurs d'acceptation / refus d'invitation
+  /// (expirée, adresse e-mail différente, déjà utilisée, réseau).
+  static String errorMessageFor(Object error) {
+    if (error is ApiException) {
+      final code = error.statusCode;
+      final lower = '${error.detail ?? ''} ${error.message}'.toLowerCase();
+
+      if (code == 0) {
+        return error.message.isNotEmpty
+            ? error.message
+            : 'Connexion réseau indisponible. Vérifiez votre connexion Internet et réessayez.';
+      }
+      if (code == 403) {
+        return 'Cette invitation est destinée à une autre adresse e-mail. '
+            'Connectez-vous avec l\'adresse invitée.';
+      }
+      if (code == 410 ||
+          (code >= 400 && code < 500 && lower.contains('expir'))) {
+        return 'Cette invitation a expiré, demandez-en une nouvelle à votre coach';
+      }
+      if (code == 409 ||
+          (code >= 400 &&
+              code < 500 &&
+              (lower.contains('already') ||
+                  lower.contains('used') ||
+                  lower.contains('accepted') ||
+                  lower.contains('declined') ||
+                  lower.contains('revoked') ||
+                  lower.contains('utilis')))) {
+        return 'Cette invitation a déjà été utilisée ou n\'est plus valide.';
+      }
+      if (code == 404) {
+        return 'Cette invitation a expiré, demandez-en une nouvelle à votre coach';
+      }
+      if (code >= 400 && code < 500) {
+        return 'Cette invitation n\'est plus disponible, demandez-en une nouvelle à votre coach.';
+      }
+      return error.message;
+    }
+    return 'Erreur réseau. Vérifiez votre connexion Internet et réessayez.';
+  }
+
+  static bool _isExpiredOrConsumedError(ApiException error) {
+    final code = error.statusCode;
+    if (code == 404 || code == 409 || code == 410) return true;
+    if (code < 400 || code >= 500 || code == 403) return false;
+    final lower = '${error.detail ?? ''} ${error.message}'.toLowerCase();
+    return lower.contains('expir') ||
+        lower.contains('already') ||
+        lower.contains('used') ||
+        lower.contains('accepted') ||
+        lower.contains('declined') ||
+        lower.contains('revoked') ||
+        lower.contains('utilis');
+  }
+
   @override
   State<PendingInvitationsCard> createState() => _PendingInvitationsCardState();
 }
 
 class _PendingInvitationsCardState extends State<PendingInvitationsCard> {
   String? _busyInvitationId;
+  bool _busyAccepting = false;
 
   ApiService get _api => widget.apiService ?? ApiService.instance;
   AccountController get _account =>
@@ -41,17 +107,26 @@ class _PendingInvitationsCardState extends State<PendingInvitationsCard> {
     required bool accept,
   }) async {
     if (_busyInvitationId != null) return;
-    setState(() => _busyInvitationId = inv.id);
+    setState(() {
+      _busyInvitationId = inv.id;
+      _busyAccepting = accept;
+    });
 
     try {
       if (accept) {
-        await _api.acceptMyInvitation(inv.id);
+        final response = await _api.acceptMyInvitation(inv.id);
+        final responseOrgId = (response['org_id'] as String?)?.trim() ?? '';
+        final targetOrgId =
+            responseOrgId.isNotEmpty ? responseOrgId : inv.orgId.trim();
+
+        _account.removePendingInvitation(inv.id);
         await _account.refresh(syncAthleteProfile: false);
-        if (inv.orgId.isNotEmpty) {
-          await _account.selectOrganization(inv.orgId);
+        if (targetOrgId.isNotEmpty) {
+          await _account.selectOrganization(targetOrgId);
         }
       } else {
         await _api.declineMyInvitation(inv.id);
+        _account.removePendingInvitation(inv.id);
       }
 
       if (!mounted) return;
@@ -71,26 +146,34 @@ class _PendingInvitationsCardState extends State<PendingInvitationsCard> {
         invitation: inv,
       );
     } on ApiException catch (e) {
+      if (PendingInvitationsCard._isExpiredOrConsumedError(e)) {
+        _account.removePendingInvitation(inv.id);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e.message),
+          content: Text(PendingInvitationsCard.errorMessageFor(e)),
           backgroundColor: LKColors.danger,
           behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 5),
         ),
       );
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Impossible de traiter cette invitation.'),
+        SnackBar(
+          content: Text(PendingInvitationsCard.errorMessageFor(e)),
           backgroundColor: LKColors.danger,
           behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 5),
         ),
       );
     } finally {
       if (mounted) {
-        setState(() => _busyInvitationId = null);
+        setState(() {
+          _busyInvitationId = null;
+          _busyAccepting = false;
+        });
       }
     }
   }
@@ -101,128 +184,132 @@ class _PendingInvitationsCardState extends State<PendingInvitationsCard> {
       return const SizedBox.shrink();
     }
 
-    return Container(
-      padding: UIUtils.paddingMD,
-      decoration: BoxDecoration(
-        color: LKColors.primary.withValues(alpha: 0.08),
-        borderRadius: UIUtils.borderRadiusAllLG,
-        border: Border.all(color: LKColors.primary.withValues(alpha: 0.35)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.mark_email_unread_rounded,
-                color: LKColors.primary,
-                size: 18,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.invitations.length > 1
-                      ? '${widget.invitations.length} invitations reçues'
-                      : 'Invitation reçue',
-                  style: UIUtils.titleSmall(context).copyWith(
-                    color: LKColors.primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: UIUtils.sm),
-          for (var i = 0; i < widget.invitations.length; i++) ...[
-            if (i > 0) SizedBox(height: UIUtils.sm),
-            _buildItem(context, widget.invitations[i]),
-          ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < widget.invitations.length; i++) ...[
+          if (i > 0) SizedBox(height: UIUtils.sm),
+          _buildInvitationCard(context, widget.invitations[i]),
         ],
-      ),
+      ],
     );
   }
 
-  Widget _buildItem(BuildContext context, InAppInvitation inv) {
+  Widget _buildInvitationCard(BuildContext context, InAppInvitation inv) {
     final busy = _busyInvitationId == inv.id;
     final disabled = _busyInvitationId != null;
 
-    return Container(
-      padding: UIUtils.paddingMD,
-      decoration: BoxDecoration(
-        color: LKColors.surfaceElevated,
-        borderRadius: UIUtils.borderRadiusAllMD,
-        border: Border.all(color: LKColors.border, width: 0.6),
+    return Card(
+      key: ValueKey('invitation_card_${inv.id}'),
+      margin: EdgeInsets.zero,
+      color: LKColors.surfaceElevated,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: UIUtils.borderRadiusAllLG,
+        side: BorderSide(color: LKColors.primary.withValues(alpha: 0.45)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                inv.orgName,
-                style: UIUtils.bodyMedium(context).copyWith(
-                  color: LKColors.textPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: LKColors.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '${inv.orgTypeLabel} · ${inv.roleLabel}',
-                  style: const TextStyle(
+      child: Padding(
+        padding: UIUtils.paddingMD,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: LKColors.primary.withValues(alpha: 0.14),
+                    borderRadius: UIUtils.borderRadiusAllMD,
+                  ),
+                  child: const Icon(
+                    Icons.mark_email_unread_rounded,
                     color: LKColors.primary,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
+                    size: 18,
                   ),
                 ),
-              ),
-            ],
-          ),
-          if (inv.inviterName != null && inv.inviterName!.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Invité par ${inv.inviterName}',
-              style: UIUtils.bodySmall(context),
+                SizedBox(width: UIUtils.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        PendingInvitationsCard.titleFor(inv),
+                        style: UIUtils.bodyMedium(context).copyWith(
+                          color: LKColors.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: LKColors.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${inv.orgTypeLabel} · ${inv.roleLabel}',
+                          style: const TextStyle(
+                            color: LKColors.primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: UIUtils.md),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: disabled
+                        ? null
+                        : () => _handleDecision(inv, accept: false),
+                    child: busy && !_busyAccepting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Refuser'),
+                  ),
+                ),
+                SizedBox(width: UIUtils.sm),
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: disabled
+                        ? null
+                        : () => _handleDecision(inv, accept: true),
+                    child: busy && _busyAccepting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('Accepter'),
+                  ),
+                ),
+              ],
             ),
           ],
-          SizedBox(height: UIUtils.sm),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: disabled
-                      ? null
-                      : () => _handleDecision(inv, accept: false),
-                  child: const Text('Refuser'),
-                ),
-              ),
-              SizedBox(width: UIUtils.sm),
-              Expanded(
-                child: FilledButton(
-                  onPressed: disabled
-                      ? null
-                      : () => _handleDecision(inv, accept: true),
-                  child: busy
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text('Accepter'),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }

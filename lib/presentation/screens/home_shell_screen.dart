@@ -11,7 +11,6 @@ import '../utils/ui_utils.dart';
 import '../widgets/account_settings_sheet.dart';
 import '../widgets/notifications_sheet.dart';
 import '../widgets/organization_hub_sheet.dart';
-import 'activities_screen.dart';
 import 'athlete_home_screen.dart';
 import 'calendar_screen.dart';
 import 'rooms_screen.dart';
@@ -48,19 +47,18 @@ class _HomeShellScreenState extends State<HomeShellScreen>
   static const List<String> _tabTitles = [
     'Accueil',
     'Aujourd\'hui',
-    'Activités',
-    'Vidéo',
+    'Sessions',
   ];
 
-  late int _currentIndex = widget.initialIndex.clamp(0, 3);
+  late int _currentIndex = widget.initialIndex.clamp(0, 2);
   late final Set<int> _visitedTabs = <int>{_currentIndex};
   int _unreadNotifications = 0;
-  int _pendingInvitationsCount = 0;
 
   ApiService get _api => widget.apiService ?? ApiService.instance;
   AccountController get _account =>
       widget.accountController ?? AccountController.instance;
   AuthService get _auth => widget.authService ?? AuthService.instance;
+  int get _pendingInvitationsCount => _account.pendingInvitationsCount;
 
   @override
   void initState() {
@@ -94,10 +92,13 @@ class _HomeShellScreenState extends State<HomeShellScreen>
   }
 
   Future<void> _refreshHeaderBadges() async {
-    if (!_account.hasLoaded) {
+    final loadedBefore = _account.hasLoaded;
+    if (!loadedBefore) {
       try {
         await _account.refresh();
       } catch (_) {}
+    } else {
+      await _account.refreshInvitations();
     }
     try {
       final resp = await _api.fetchNotifications();
@@ -130,12 +131,6 @@ class _HomeShellScreenState extends State<HomeShellScreen>
             tone: AppSnackBarTone.success,
           );
         }
-      }
-    } catch (_) {}
-    try {
-      final invs = await _api.fetchMyInvitations();
-      if (mounted) {
-        setState(() => _pendingInvitationsCount = invs.length);
       }
     } catch (_) {}
   }
@@ -218,15 +213,19 @@ class _HomeShellScreenState extends State<HomeShellScreen>
           now: widget.now,
           embeddedInShell: true,
         );
-      case 2:
+      /*case 2:
         return ActivitiesScreen(
           apiService: widget.apiService,
           accountController: widget.accountController,
           embeddedInShell: true,
-        );
-      case 3:
+        );*/
+      case 2:
       default:
-        return const RoomsScreen(embeddedInShell: true);
+        return RoomsScreen(
+          apiService: widget.apiService,
+          accountController: widget.accountController,
+          embeddedInShell: true,
+        );
     }
   }
 
@@ -281,7 +280,7 @@ class _HomeShellScreenState extends State<HomeShellScreen>
                 'LOCAL',
                 style: TextStyle(
                   color: LKColors.warning,
-                  fontSize: 9,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -389,7 +388,7 @@ class _HomeShellScreenState extends State<HomeShellScreen>
                           : '$_unreadNotifications',
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 9,
+                        fontSize: 10.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -561,20 +560,12 @@ class _HomeShellScreenState extends State<HomeShellScreen>
                         label: 'Aujourd\'hui',
                       ),
                       NavigationDestination(
-                        icon: Icon(Icons.directions_bike_outlined),
-                        selectedIcon: Icon(
-                          Icons.directions_bike_rounded,
-                          color: LKColors.primary,
-                        ),
-                        label: 'Activités',
-                      ),
-                      NavigationDestination(
                         icon: Icon(Icons.videocam_outlined),
                         selectedIcon: Icon(
                           Icons.videocam_rounded,
                           color: LKColors.primary,
                         ),
-                        label: 'Vidéo',
+                        label: 'Sessions',
                       ),
                     ],
                   ),

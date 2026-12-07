@@ -37,6 +37,7 @@ class RoomRouteArgs {
     required this.role,
     required this.roomName,
     required this.canControlRecording,
+    this.participantIdentity = '',
     this.knownParticipantNames = const {},
   });
 
@@ -45,6 +46,7 @@ class RoomRouteArgs {
   final UserRole role;
   final String roomName;
   final bool canControlRecording;
+  final String participantIdentity;
   final Map<String, String> knownParticipantNames;
 }
 
@@ -440,7 +442,7 @@ class _ConnectPageState extends State<ConnectPage> {
     EventsListener<RoomEvent>? listener;
 
     try {
-      final tokenResult = await _fetchToken();
+      var activeToken = await _fetchToken();
 
       if (mounted) setState(() => _stage = _ConnectStage.connecting);
 
@@ -448,13 +450,13 @@ class _ConnectPageState extends State<ConnectPage> {
       listener = room.createListener();
 
       try {
-        await room.prepareConnection(tokenResult.url, tokenResult.token);
-        await room.connect(tokenResult.url, tokenResult.token);
+        await room.prepareConnection(activeToken.url, activeToken.token);
+        await room.connect(activeToken.url, activeToken.token);
       } catch (_) {
         await room.disconnect();
-        final refreshed = await _fetchToken();
-        await room.prepareConnection(refreshed.url, refreshed.token);
-        await room.connect(refreshed.url, refreshed.token);
+        activeToken = await _fetchToken();
+        await room.prepareConnection(activeToken.url, activeToken.token);
+        await room.connect(activeToken.url, activeToken.token);
       }
 
       if (mounted) setState(() => _stage = _ConnectStage.media);
@@ -467,6 +469,11 @@ class _ConnectPageState extends State<ConnectPage> {
         return;
       }
 
+      final localIdentity = room.localParticipant?.identity.trim() ?? '';
+      final resolvedIdentity = localIdentity.isNotEmpty
+          ? localIdentity
+          : (activeToken.identity?.trim() ?? '');
+
       ctx.pushReplacement(
         '/room',
         extra: RoomRouteArgs(
@@ -475,6 +482,7 @@ class _ConnectPageState extends State<ConnectPage> {
           role: _role,
           roomName: widget.roomName,
           canControlRecording: widget.canControlRecording,
+          participantIdentity: resolvedIdentity,
           knownParticipantNames: _lobby?.namesByUid ?? const {},
         ),
       );

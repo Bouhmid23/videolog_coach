@@ -121,7 +121,7 @@ void main() {
     );
 
     test(
-      'RecordingController injectable pilote load / start / stop via ApiService mocké',
+      'RecordingController injectable pilote load / start / stop par participant via ApiService mocké',
       () async {
         final secureStore = _InMemorySecureTokenStore();
         final auth = AuthService.forTesting(
@@ -129,25 +129,60 @@ void main() {
           tokenProvider: ({required bool forceRefresh}) async => 'valid-token',
         );
 
+        final capturedUris = <Uri>[];
+        var serverStatus = 'not_started';
+
         final mockClient = MockClient((request) async {
+          capturedUris.add(request.url);
           if (request.url.path.endsWith('/recording/start')) {
+            expect(request.url.queryParameters['participant'], 'athlete-uid-1');
+            expect(request.url.queryParameters.containsKey('layout'), isFalse);
+            serverStatus = 'starting';
             return http.Response(
-              jsonEncode({'status': 'recording', 'egress_id': 'EG_123'}),
+              jsonEncode({
+                'participant_identity': 'athlete-uid-1',
+                'status': 'starting',
+                'egress_id': 'EG_123',
+              }),
               200,
             );
           }
           if (request.url.path.endsWith('/recording/stop')) {
+            expect(request.url.queryParameters['participant'], 'athlete-uid-1');
+            serverStatus = 'stopped';
             return http.Response(
-              jsonEncode({'status': 'stopped', 'egress_id': 'EG_123'}),
+              jsonEncode({
+                'participant_identity': 'athlete-uid-1',
+                'status': 'stopped',
+                'egress_id': 'EG_123',
+              }),
               200,
             );
           }
-          return http.Response(jsonEncode({'status': 'not_started'}), 200);
+          if (request.url.path.endsWith('/recordings')) {
+            return http.Response(
+              jsonEncode({
+                'room_name': 'room-1',
+                'recordings': serverStatus == 'not_started'
+                    ? <Map<String, dynamic>>[]
+                    : <Map<String, dynamic>>[
+                        {
+                          'participant_identity': 'athlete-uid-1',
+                          'status': serverStatus,
+                          'egress_id': 'EG_123',
+                        },
+                      ],
+              }),
+              200,
+            );
+          }
+          return http.Response('Not Found', 404);
         });
 
         final api = ApiService(httpClient: mockClient, authService: auth);
         final controller = RecordingController(
           roomName: 'room-1',
+          participantIdentity: 'athlete-uid-1',
           canControl: true,
           pollInterval: const Duration(hours: 1),
           apiService: api,
@@ -157,14 +192,87 @@ void main() {
 
         await controller.load();
         expect(controller.canStart, isTrue);
+        expect(controller.isRecording, isFalse);
 
         final started = await controller.start();
         expect(started, isTrue);
         expect(controller.isRecording, isTrue);
 
+        // Simule l'arrêt initié par le coach détecté au prochain GET /recordings
+        serverStatus = 'stopped';
+        await controller.load(silent: true);
+        expect(controller.isRecording, isFalse);
+
+        // Redémarrage puis arrêt par le sportif
+        await controller.start();
+        expect(controller.isRecording, isTrue);
         final stopped = await controller.stop();
         expect(stopped, isTrue);
         expect(controller.isRecording, isFalse);
+        expect(
+          capturedUris.any((u) => u.path.endsWith('/mobile/rooms/room-1/recordings')),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'RecordingController traduit les erreurs 409, 502 et 403 en français clair',
+      () async {
+        final secureStore = _InMemorySecureTokenStore();
+        final auth = AuthService.forTesting(
+          secureStore: secureStore,
+          tokenProvider: ({required bool forceRefresh}) async => 'valid-token',
+        );
+
+        var nextStartCode = 502;
+        final mockClient = MockClient((request) async {
+          if (request.url.path.endsWith('/recording/start')) {
+            return http.Response(
+              jsonEncode({'detail': 'Backend raw error'}),
+              nextStartCode,
+            );
+          }
+          if (request.url.path.endsWith('/recordings')) {
+            return http.Response(
+              jsonEncode({
+                'room_name': 'room-1',
+                'recordings': nextStartCode == 409
+                    ? [
+                        {
+                          'participant_identity': 'athlete-1',
+                          'status': 'recording',
+                        },
+                      ]
+                    : [],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({}), 200);
+        });
+
+        final api = ApiService(httpClient: mockClient, authService: auth);
+        final controller = RecordingController(
+          roomName: 'room-1',
+          participantIdentity: 'athlete-1',
+          autoPoll: false,
+          apiService: api,
+          authService: auth,
+        );
+        addTearDown(controller.dispose);
+
+        expect(await controller.start(), isFalse);
+        expect(controller.error, 'Activez votre caméra');
+
+        nextStartCode = 403;
+        expect(await controller.start(), isFalse);
+        expect(controller.error, contains('non autorisée'));
+
+        nextStartCode = 409;
+        expect(await controller.start(), isFalse);
+        expect(controller.error, 'Enregistrement déjà en cours');
+        expect(controller.isRecording, isTrue);
       },
     );
   });

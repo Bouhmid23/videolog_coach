@@ -7,8 +7,224 @@ import '../../core/recording_controller.dart';
 import '../../theme.dart';
 import '../utils/ui_utils.dart';
 
-/// Indicateur (et contrôle optionnel) d'enregistrement Egress.
-/// Le bouton d'action principal est désormais placé dans `ControlsWidget` (`controls.dart`).
+/// Bandeau permanent affiché pendant tout l'enregistrement du participant :
+/// point rouge + « Vous êtes enregistré » + durée écoulée (`MM:SS`).
+class ActiveRecordingBanner extends StatefulWidget {
+  const ActiveRecordingBanner({
+    required this.controller,
+    this.outdoorSunMode = false,
+    this.compact = false,
+    super.key,
+  });
+
+  final RecordingController controller;
+  final bool outdoorSunMode;
+  final bool compact;
+
+  @override
+  State<ActiveRecordingBanner> createState() => _ActiveRecordingBannerState();
+}
+
+class _ActiveRecordingBannerState extends State<ActiveRecordingBanner> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant ActiveRecordingBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncTicker();
+    }
+  }
+
+  void _onControllerChanged() {
+    _syncTicker();
+    if (mounted) setState(() {});
+  }
+
+  void _syncTicker() {
+    if (widget.controller.isRecording) {
+      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && widget.controller.isRecording) {
+          setState(() {});
+        }
+      });
+    } else {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _ticker = null;
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.controller.isRecording) {
+      return const SizedBox.shrink();
+    }
+
+    final durationLabel = RecordingController.formatDuration(
+      widget.controller.activeDuration,
+    );
+    final outdoor = widget.outdoorSunMode;
+
+    return IgnorePointer(
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: widget.compact ? 8 : 14,
+          vertical: widget.compact ? 4 : 7,
+        ),
+        decoration: BoxDecoration(
+          color: outdoor ? Colors.black : Colors.black.withValues(alpha: 0.84),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: outdoor ? Colors.white : LKColors.danger,
+            width: outdoor ? 1.6 : 1.2,
+          ),
+          boxShadow: UIUtils.shadowMD,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: widget.compact ? 8 : 10,
+              height: widget.compact ? 8 : 10,
+              decoration: BoxDecoration(
+                color: LKColors.danger,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: LKColors.danger.withValues(alpha: 0.65),
+                    blurRadius: 6,
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(width: widget.compact ? 6 : 8),
+            Flexible(
+              child: Text(
+                'Vous êtes enregistré',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: widget.compact ? 11 : 12.5,
+                  fontWeight: outdoor ? FontWeight.w900 : FontWeight.w700,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
+            SizedBox(width: widget.compact ? 6 : 8),
+            Text(
+              durationLabel,
+              style: TextStyle(
+                color: LKColors.danger,
+                fontSize: widget.compact ? 11 : 12.5,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Boîte de dialogue affichée à la réception d'un `recording_request` du coach.
+/// Se referme automatiquement au bout de [timeout] (60 s par défaut) en renvoyant `null`.
+class RecordingRequestDialog extends StatefulWidget {
+  const RecordingRequestDialog({
+    this.timeout = const Duration(seconds: 60),
+    super.key,
+  });
+
+  final Duration timeout;
+
+  @override
+  State<RecordingRequestDialog> createState() => _RecordingRequestDialogState();
+}
+
+class _RecordingRequestDialogState extends State<RecordingRequestDialog> {
+  Timer? _timeoutTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timeoutTimer = Timer(widget.timeout, () {
+      if (mounted) {
+        Navigator.of(context).pop<bool?>(null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        backgroundColor: LKColors.surfaceElevated,
+        shape: RoundedRectangleBorder(borderRadius: UIUtils.borderRadiusAllMD),
+        title: const Row(
+          children: [
+            Icon(
+              Icons.fiber_manual_record_rounded,
+              color: LKColors.danger,
+              size: 22,
+            ),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text('Votre coach souhaite enregistrer cette séance'),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Si vous acceptez, l\'enregistrement de votre vidéo démarrera '
+          'immédiatement. Vous pourrez l\'arrêter à tout moment.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop<bool?>(false),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Refuser'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop<bool?>(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: LKColors.danger,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(48, 48),
+            ),
+            child: const Text('Accepter'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Indicateur compact ou bouton d'action d'enregistrement individuel.
 class RecordingControls extends StatelessWidget {
   const RecordingControls({
     required this.controller,
@@ -34,212 +250,198 @@ class RecordingControls extends StatelessWidget {
             : (isActive || isPending || controller.loading);
         if (!visible) return const SizedBox.shrink();
 
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (showActions && controller.error != null) ...[
-              _errorButton(context),
-              SizedBox(width: UIUtils.xs),
-            ],
-            if (controller.loading || isPending) ...[
-              if (!controller.pendingTimedOut) ...[
+        if (!showActions) {
+          if (controller.loading || isPending) {
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 _ActivityIndicator(
                   color: isPending ? LKColors.warning : LKColors.textSecondary,
                   tooltip: controller.loading
                       ? controller.operationLabel
-                      : controller.state?.label ?? 'Vérification du statut',
+                      : controller.pendingLabel,
                 ),
                 const SizedBox(width: 4),
+                _RecordingPill(
+                  label: controller.loading
+                      ? controller.operationLabel
+                      : controller.pendingLabel,
+                  color: isPending ? LKColors.warning : LKColors.textSecondary,
+                ),
               ],
-              _RecordingPill(
-                label: controller.loading
-                    ? controller.operationLabel
-                    : controller.isPending
-                    ? controller.pendingLabel
-                    : controller.operationLabel,
-                color: controller.pendingTimedOut
-                    ? LKColors.warning
-                    : isPending
-                    ? LKColors.warning
-                    : LKColors.textSecondary,
-              ),
-              if (showActions && controller.pendingTimedOut)
-                IconButton(
-                  onPressed: () => controller.load(),
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  color: LKColors.primary,
-                  tooltip: "Vérifier l'état auprès du serveur",
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
+            );
+          }
+          if (isActive) {
+            return const _RecordingPill(
+              label: 'REC',
+              color: LKColors.danger,
+              icon: Icons.fiber_manual_record_rounded,
+            );
+          }
+          return const SizedBox.shrink();
+        }
+
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (controller.error != null) ...[
+              _errorButton(context),
+              SizedBox(width: UIUtils.xs),
+            ],
+            if (controller.loading || isPending)
+              SizedBox(
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: null,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  icon: const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  label: Text(
+                    controller.loading
+                        ? controller.operationLabel
+                        : controller.pendingLabel,
                   ),
                 ),
-            ] else if (showActions && controller.state == null) ...[
-              _RecordingPill(
-                label: 'État indisponible',
-                color: LKColors.warning,
-              ),
-              IconButton(
-                onPressed: () => controller.load(),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                color: LKColors.primary,
-                tooltip: 'Réessayer la vérification',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              ),
-            ] else if (isActive) ...[
-              _RecordingPill(
+              )
+            else if (isActive && controller.canControl)
+              FilledButton.icon(
+                onPressed: () => stopWithFeedback(context, controller),
+                style: FilledButton.styleFrom(
+                  backgroundColor: LKColors.danger,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.stop_circle_rounded, size: 20),
+                label: const Text('Arrêter'),
+              )
+            else if (isActive)
+              const _RecordingPill(
                 label: 'REC',
                 color: LKColors.danger,
                 icon: Icons.fiber_manual_record_rounded,
-              ),
-              if (showActions && controller.canControl)
-                IconButton(
-                  onPressed: () => stopWithFeedback(context, controller),
-                  icon: const Icon(Icons.stop_circle_rounded, size: 21),
+              )
+            else if (controller.canControl)
+              FilledButton.icon(
+                onPressed: () => startWithFeedback(context, controller),
+                style: FilledButton.styleFrom(
+                  backgroundColor: LKColors.surfaceElevated,
+                  foregroundColor: LKColors.textPrimary,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(
+                  Icons.fiber_manual_record_rounded,
+                  size: 18,
                   color: LKColors.danger,
-                  tooltip: 'Arrêter l\'enregistrement',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
                 ),
-            ] else if (showActions && controller.canControl) ...[
-              if (controller.state?.status == 'failed') ...[
-                _RecordingPill(label: 'Échec', color: LKColors.danger),
-                IconButton(
-                  onPressed: () => showServerFailureDialog(context, controller),
-                  icon: const Icon(Icons.error_outline_rounded, size: 17),
-                  color: LKColors.danger,
-                  tooltip: 'Voir la raison de l\'échec',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                ),
-              ],
-              PopupMenuButton<String>(
-                tooltip: 'Démarrer l\'enregistrement',
-                onSelected: (layout) =>
-                    startWithFeedback(context, controller, layout),
-                color: LKColors.surfaceElevated,
-                itemBuilder: (context) => const [
-                  PopupMenuItem(value: 'grid', child: Text('Grille')),
-                  PopupMenuItem(
-                    value: 'speaker',
-                    child: Text('Intervenant actif'),
-                  ),
-                  PopupMenuItem(
-                    value: 'single-speaker',
-                    child: Text('Intervenant unique'),
-                  ),
-                ],
-                child: const SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Icon(
-                    Icons.fiber_manual_record_rounded,
-                    size: 20,
-                    color: LKColors.danger,
-                  ),
-                ),
+                label: const Text('Enregistrer ma séance'),
               ),
-            ],
           ],
         );
       },
     );
   }
 
-  static Future<void> startWithFeedback(
+  static Future<bool?> showRecordingRequestDialog(
+    BuildContext context, {
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return showDialog<bool?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => RecordingRequestDialog(timeout: timeout),
+    );
+  }
+
+  static Future<bool> startWithFeedback(
     BuildContext context,
     RecordingController controller,
-    String layout,
   ) async {
     unawaited(HapticFeedback.mediumImpact());
     debugPrint(
-      '[Recording UI] start requested layout=$layout '
+      '[Recording UI] start requested '
+      'participant=${controller.participantIdentity} '
       'canStart=${controller.canStart} canControl=${controller.canControl} '
       'loading=${controller.loading} status=${controller.state?.rawStatus}',
     );
-    final messenger = ScaffoldMessenger.of(context);
-    _showTransient(messenger, 'Démarrage de l\'enregistrement…');
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger != null) {
+      _showTransient(messenger, 'Démarrage de l\'enregistrement…');
+    }
 
-    final started = await controller.startWithLayout(layout);
-    if (!context.mounted) return;
+    final started = await controller.start();
+    if (!context.mounted) return started;
 
     final resultState = controller.state;
-    final reconciled = controller.isRecording || controller.isPending;
-    final operationFailed =
-        (!started && !reconciled) || resultState?.status == 'failed';
-    final message = !started && controller.isRecording
-        ? 'Le serveur confirme que l\'enregistrement est actif.'
-        : !started && resultState?.isStarting == true
-        ? 'Le serveur prépare déjà l\'enregistrement. La demande n\'a pas été relancée.'
-        : !started && resultState?.isStopping == true
-        ? 'Un arrêt est déjà en cours. Attendez sa confirmation.'
-        : !started
-        ? controller.error ??
-              controller.startBlockReason ??
-              "Impossible de démarrer l'enregistrement."
-        : resultState?.status == 'failed'
-        ? resultState?.error ?? 'Le serveur a signalé un échec de démarrage.'
-        : resultState?.isStarting == true
-        ? "Demande envoyée. Le serveur prépare l'enregistrement..."
-        : resultState?.isActive == true
-        ? 'Enregistrement actif.'
-        : 'Demande de démarrage reçue.';
+    final operationFailed = !started || resultState?.status == 'failed';
+    final String message;
+    if (!started) {
+      message =
+          controller.error ??
+          controller.startBlockReason ??
+          "Impossible de démarrer l'enregistrement.";
+    } else if (resultState?.status == 'failed') {
+      message =
+          resultState?.error ?? 'Le serveur a signalé un échec de démarrage.';
+    } else {
+      message = 'Enregistrement démarré.';
+    }
+
     debugPrint(
-      '[Recording UI] start layout=$layout success=$started '
+      '[Recording UI] start success=$started '
       'status=${controller.state?.rawStatus} error=${controller.error} '
       'block=${controller.startBlockReason}',
     );
     _showResult(context, controller, message, isError: operationFailed);
+    return started;
   }
 
-  static Future<void> stopWithFeedback(
+  static Future<bool> stopWithFeedback(
     BuildContext context,
     RecordingController controller,
   ) async {
     unawaited(HapticFeedback.mediumImpact());
     debugPrint(
-      '[Recording UI] stop requested canStop=${controller.canStop} '
-      'canControl=${controller.canControl} loading=${controller.loading} '
-      'status=${controller.state?.rawStatus}',
+      '[Recording UI] stop requested '
+      'participant=${controller.participantIdentity} '
+      'canStop=${controller.canStop} canControl=${controller.canControl} '
+      'loading=${controller.loading} status=${controller.state?.rawStatus}',
     );
-    final messenger = ScaffoldMessenger.of(context);
-    _showTransient(messenger, 'Arrêt de l\'enregistrement…');
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger != null) {
+      _showTransient(messenger, 'Arrêt de l\'enregistrement…');
+    }
 
     final stopped = await controller.stop();
-    if (!context.mounted) return;
+    if (!context.mounted) return stopped;
 
     final resultState = controller.state;
-    final stopConfirmed =
-        resultState != null && !resultState.isActive && !resultState.isPending;
-    final operationFailed =
-        (!stopped && !stopConfirmed) || resultState?.status == 'failed';
-    final message = !stopped && resultState?.isStopping == true
-        ? 'Le serveur termine déjà l\'enregistrement.'
-        : !stopped && stopConfirmed
-        ? 'Le serveur confirme que l\'enregistrement est arrêté.'
-        : !stopped
-        ? controller.error ??
-              controller.stopBlockReason ??
-              "Impossible d'arrêter l'enregistrement."
-        : resultState?.status == 'failed'
-        ? resultState?.error ?? "Le serveur a signalé un échec d'arrêt."
-        : resultState?.isStopping == true
-        ? "Arrêt demandé. Le serveur termine l'enregistrement..."
-        : 'Enregistrement arrêté.';
+    final operationFailed = !stopped || resultState?.status == 'failed';
+    final String message;
+    if (!stopped) {
+      message =
+          controller.error ??
+          controller.stopBlockReason ??
+          "Impossible d'arrêter l'enregistrement.";
+    } else if (resultState?.status == 'failed') {
+      message = resultState?.error ?? "Le serveur a signalé un échec d'arrêt.";
+    } else if (resultState?.isStopping == true) {
+      message = "Arrêt demandé. Finalisation de l'enregistrement…";
+    } else {
+      message = 'Enregistrement arrêté.';
+    }
+
     debugPrint(
       '[Recording UI] stop success=$stopped '
       'status=${controller.state?.rawStatus} error=${controller.error} '
       'block=${controller.stopBlockReason}',
     );
     _showResult(context, controller, message, isError: operationFailed);
+    return stopped;
   }
 
   static void _showTransient(
@@ -264,7 +466,8 @@ class RecordingControls extends StatelessWidget {
     String message, {
     required bool isError,
   }) {
-    final messenger = ScaffoldMessenger.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -272,7 +475,7 @@ class RecordingControls extends StatelessWidget {
           content: Text(message),
           behavior: SnackBarBehavior.floating,
           margin: const EdgeInsets.fromLTRB(16, 0, 16, 96),
-          duration: Duration(seconds: isError ? 6 : 3),
+          duration: Duration(seconds: isError ? 5 : 3),
           action: isError && controller.error != null
               ? SnackBarAction(
                   label: 'Détails',
@@ -291,7 +494,7 @@ class RecordingControls extends StatelessWidget {
       preferBelow: false,
       child: IconButton(
         onPressed: () => showErrorDialog(context, controller),
-        icon: const Icon(Icons.error_outline_rounded, size: 17),
+        icon: const Icon(Icons.error_outline_rounded, size: 18),
         color: LKColors.danger,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -305,24 +508,12 @@ class RecordingControls extends StatelessWidget {
   ) {
     final error = controller.error;
     if (error == null) return;
-    final diagnostic = controller.pendingDiagnosticMessage;
-    final details = diagnostic == null
-        ? error
-        : '$error\n\nDiagnostic:\n$diagnostic';
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Enregistrement'),
-        content: SelectableText(details),
+        content: SelectableText(error),
         actions: [
-          if (controller.canControl)
-            TextButton(
-              onPressed: () async {
-                Navigator.of(dialogContext).pop();
-                await controller.load();
-              },
-              child: const Text('Réessayer'),
-            ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Fermer'),

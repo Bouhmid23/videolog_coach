@@ -390,12 +390,18 @@ class CalendarResponse {
     this.activities = const [],
     this.goals = const [],
     this.weeklyTotals = const [],
+    this.wellnessDates = const {},
   });
 
   final List<PlannedWorkout> plannedWorkouts;
   final List<CalendarActivitySummary> activities;
   final List<CalendarGoal> goals;
   final List<WeeklyTotal> weeklyTotals;
+  final Set<String> wellnessDates;
+
+  bool hasWellnessForDay(DateTime day) {
+    return wellnessDates.contains(formatIsoDate(day));
+  }
 
   List<PlannedWorkout> workoutsForDay(DateTime day) {
     final key = formatIsoDate(day);
@@ -419,6 +425,34 @@ class CalendarResponse {
   PlannedWorkout? todayWorkout([DateTime? now]) {
     final list = workoutsForDay(now ?? DateTime.now());
     return list.isEmpty ? null : list.first;
+  }
+
+  static Set<String> _parseWellnessDates(Object? raw) {
+    final dates = <String>{};
+    void addRawDate(Object? value) {
+      if (value is! String) return;
+      final trimmed = value.trim();
+      if (trimmed.length >= 10) {
+        dates.add(trimmed.substring(0, 10));
+      }
+    }
+
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          addRawDate(item['date'] ?? item['day'] ?? item['recorded_at']);
+        } else if (item is String) {
+          addRawDate(item);
+        }
+      }
+    } else if (raw is Map) {
+      for (final entry in raw.entries) {
+        if (entry.value != null) {
+          addRawDate(entry.key.toString());
+        }
+      }
+    }
+    return dates;
   }
 
   factory CalendarResponse.fromJson(Map<String, dynamic> json) {
@@ -456,6 +490,7 @@ class CalendarResponse {
               .map((t) => WeeklyTotal.fromJson(Map<String, dynamic>.from(t)))
               .toList()
           : const [],
+      wellnessDates: _parseWellnessDates(json['wellness']),
     );
   }
 }

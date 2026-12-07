@@ -143,7 +143,7 @@ class LiveKitTheme {
     );
 
     // TradeGothic réservée aux grands titres et KPIs ; Montserrat conservée pour corps & labels.
-    final baseTextTheme = montserratTheme.copyWith(
+    final styledTextTheme = montserratTheme.copyWith(
       displayLarge: montserratTheme.displayLarge?.copyWith(fontFamily: fontFamily),
       displayMedium: montserratTheme.displayMedium?.copyWith(fontFamily: fontFamily),
       displaySmall: montserratTheme.displaySmall?.copyWith(fontFamily: fontFamily),
@@ -152,6 +152,28 @@ class LiveKitTheme {
       headlineSmall: montserratTheme.headlineSmall?.copyWith(fontFamily: fontFamily),
       titleLarge: montserratTheme.titleLarge?.copyWith(fontFamily: fontFamily),
       titleMedium: montserratTheme.titleMedium?.copyWith(fontFamily: fontFamily),
+    );
+
+    // Échelle typographique compacte pour petits écrans (les valeurs Material
+    // par défaut sont trop grandes avec TradeGothic / Montserrat).
+    TextStyle? sized(TextStyle? style, double size) =>
+        style?.copyWith(fontSize: size);
+    final baseTextTheme = styledTextTheme.copyWith(
+      displayLarge: sized(styledTextTheme.displayLarge, 40),
+      displayMedium: sized(styledTextTheme.displayMedium, 34),
+      displaySmall: sized(styledTextTheme.displaySmall, 28),
+      headlineLarge: sized(styledTextTheme.headlineLarge, 26),
+      headlineMedium: sized(styledTextTheme.headlineMedium, 23),
+      headlineSmall: sized(styledTextTheme.headlineSmall, 20),
+      titleLarge: sized(styledTextTheme.titleLarge, 18),
+      titleMedium: sized(styledTextTheme.titleMedium, 15),
+      titleSmall: sized(styledTextTheme.titleSmall, 13),
+      bodyLarge: sized(styledTextTheme.bodyLarge, 14),
+      bodyMedium: sized(styledTextTheme.bodyMedium, 13),
+      bodySmall: sized(styledTextTheme.bodySmall, 11.5),
+      labelLarge: sized(styledTextTheme.labelLarge, 13),
+      labelMedium: sized(styledTextTheme.labelMedium, 11.5),
+      labelSmall: sized(styledTextTheme.labelSmall, 10.5),
     );
 
     const buttonShape = RoundedRectangleBorder(

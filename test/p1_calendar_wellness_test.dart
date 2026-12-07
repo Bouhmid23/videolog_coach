@@ -111,6 +111,9 @@ void main() {
             'sessions_count': 4,
           },
         ],
+        'wellness': [
+          {'date': '2026-11-16', 'sleep_h': 7.5},
+        ],
       });
 
       expect(cal.plannedWorkouts, hasLength(1));
@@ -124,6 +127,8 @@ void main() {
       expect(w.compliance?.score, 92.5);
       expect(cal.workoutsForDay(DateTime(2026, 11, 16)), hasLength(1));
       expect(cal.activitiesForDay(DateTime(2026, 11, 16)), hasLength(1));
+      expect(cal.hasWellnessForDay(DateTime(2026, 11, 16)), isTrue);
+      expect(cal.hasWellnessForDay(DateTime(2026, 11, 17)), isFalse);
       expect(cal.goals.first.priority, 'A');
       expect(cal.weeklyTotals.first.plannedTss, 240);
     });
@@ -209,8 +214,9 @@ void main() {
       expect(zwo, Uint8List.fromList([60, 119, 111, 62]));
     });
 
-    testWidgets('WellnessCheckinSheet masque les métriques santé sans consentement et envoie le POST', (tester) async {
+    testWidgets('WellnessCheckinSheet n affiche pas les métriques physiologiques et envoie le POST', (tester) async {
       Map<String, dynamic>? sentBody;
+      final fixedDay = DateTime(2026, 11, 16);
       final auth = AuthService.forTesting(
         secureStore: _InMemoryStore(),
         tokenProvider: ({required bool forceRefresh}) async => 'jwt-1',
@@ -232,25 +238,38 @@ void main() {
             body: WellnessCheckinSheet(
               orgId: 'org-1',
               uid: 'u-1',
-              hasHealthConsent: false,
+              hasHealthConsent: true,
               apiService: api,
+              now: fixedDay,
             ),
           ),
         ),
       );
 
       expect(find.text('VFC (ms)'), findsNothing);
-      expect(find.textContaining('consentement santé RGPD'), findsOneWidget);
+      expect(find.text('FC repos'), findsNothing);
+      expect(find.text('Poids (kg)'), findsNothing);
+      expect(find.textContaining('Métriques physiologiques'), findsNothing);
+      expect(find.textContaining('consentement santé RGPD'), findsNothing);
 
       await tester.ensureVisible(find.text('Valider ma forme du jour'));
       await tester.tap(find.text('Valider ma forme du jour'));
       await tester.pumpAndSettle();
 
       expect(sentBody, isNotNull);
+      expect(sentBody!['date'], '2026-11-16');
       expect(sentBody!.containsKey('hrv_ms'), isFalse);
       expect(sentBody!.containsKey('resting_hr'), isFalse);
       expect(sentBody!.containsKey('weight_kg'), isFalse);
       expect(sentBody!['sleep_quality'], 4);
+      expect(
+        await WellnessCheckinSheet.isCompletedForDay(
+          orgId: 'org-1',
+          uid: 'u-1',
+          day: fixedDay,
+        ),
+        isTrue,
+      );
     });
 
     testWidgets('PlannedWorkoutSheet affiche la barre d intensité, les étapes et exporte', (tester) async {

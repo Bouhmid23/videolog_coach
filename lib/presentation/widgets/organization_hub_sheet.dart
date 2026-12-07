@@ -197,14 +197,15 @@ class _OrganizationHubSheetState extends State<_OrganizationHubSheet> {
   @override
   void initState() {
     super.initState();
-    _invitations = widget.initialInvitations ?? const [];
+    _invitations =
+        widget.initialInvitations ?? _account.pendingInvitations;
     _loadInvitations();
   }
 
   Future<void> _loadInvitations() async {
     if (mounted) setState(() => _loadingInvitations = true);
     try {
-      final list = await _api.fetchMyInvitations();
+      final list = await _account.refreshInvitations();
       if (!mounted) return;
       setState(() {
         _invitations = list;
@@ -390,12 +391,16 @@ class _OrganizationHubSheetState extends State<_OrganizationHubSheet> {
                             required bool accepted,
                             required InAppInvitation invitation,
                           }) async {
+                            if (!mounted) return;
                             setState(() {
                               _invitations = _invitations
                                   .where((i) => i.id != invitation.id)
                                   .toList();
                             });
                             widget.onChanged?.call();
+                            if (accepted && Navigator.of(context).canPop()) {
+                              Navigator.of(context).pop();
+                            }
                           },
                         ),
                         SizedBox(height: UIUtils.lg),

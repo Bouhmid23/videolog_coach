@@ -177,6 +177,7 @@ final goRouter = GoRouter(
           role: extra.role,
           roomName: extra.roomName,
           canControlRecording: extra.canControlRecording,
+          participantIdentity: extra.participantIdentity,
           knownParticipantNames: extra.knownParticipantNames,
           fastConnection: true,
         );

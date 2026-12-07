@@ -9,6 +9,8 @@ import 'package:videolog_coach/core/account_controller.dart';
 import 'package:videolog_coach/core/api_service.dart';
 import 'package:videolog_coach/core/auth_service.dart';
 import 'package:videolog_coach/data/account_models.dart';
+import 'package:videolog_coach/presentation/screens/athlete_home_screen.dart';
+import 'package:videolog_coach/presentation/screens/onboarding_screen.dart';
 import 'package:videolog_coach/presentation/widgets/organization_hub_sheet.dart';
 import 'package:videolog_coach/presentation/widgets/pending_invitations_card.dart';
 
@@ -224,21 +226,53 @@ void main() {
   });
 
   group('Lot 1 Widgets (PendingInvitationsCard & OrganizationHubSheet)', () {
-    testWidgets('PendingInvitationsCard accepte et refuse une invitation en 1 clic', (tester) async {
+    testWidgets('PendingInvitationsCard affiche une carte par invitation, accepte (org_id réponse) et refuse', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final auth = _FakeAuthService();
       var acceptedCalled = false;
       var declinedCalled = false;
+      var joinedClubB = false;
 
       final api = ApiService(
         authService: auth,
         baseUrl: 'https://api.videolog.app',
         httpClient: MockClient((req) async {
+          if (req.method == 'GET' && req.url.path == '/v1/me/invitations') {
+            return http.Response(
+              jsonEncode({
+                'invitations': [
+                  if (!joinedClubB)
+                    {
+                      'id': 'inv-1',
+                      'org_name': 'Club B',
+                      'org_type': 'club',
+                      'role': 'athlete',
+                      'inviter_name': 'Coach Léa',
+                      'status': 'pending',
+                    },
+                  if (!declinedCalled)
+                    {
+                      'id': 'inv-2',
+                      'org_name': 'Coach Solo',
+                      'org_type': 'solo_coach',
+                      'role': 'athlete',
+                      'status': 'pending',
+                    },
+                ],
+              }),
+              200,
+            );
+          }
           if (req.method == 'POST' &&
               req.url.path == '/v1/me/invitations/inv-1/accept') {
             acceptedCalled = true;
+            joinedClubB = true;
             return http.Response(
-              jsonEncode({'status': 'accepted', 'org_id': 'org-2'}),
+              jsonEncode({
+                'status': 'accepted',
+                'org_id': 'org-2',
+                'role': 'athlete',
+              }),
               200,
             );
           }
@@ -257,10 +291,16 @@ void main() {
                 'email': 'athlete@videolog.app',
                 'memberships': [
                   {
-                    'org_id': 'org-2',
+                    'org_id': 'org-1',
                     'role': 'athlete',
-                    'organization': {'id': 'org-2', 'type': 'club', 'name': 'Club B'},
+                    'organization': {'id': 'org-1', 'type': 'club', 'name': 'Club A'},
                   },
+                  if (joinedClubB)
+                    {
+                      'org_id': 'org-2',
+                      'role': 'athlete',
+                      'organization': {'id': 'org-2', 'type': 'club', 'name': 'Club B'},
+                    },
                 ],
               }),
               200,
@@ -274,53 +314,127 @@ void main() {
         authService: auth,
         apiService: api,
       );
+      await account.refresh(syncAthleteProfile: false);
+      expect(account.pendingInvitations, hasLength(2));
 
       final handled = <String>[];
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: PendingInvitationsCard(
-              apiService: api,
-              accountController: account,
-              invitations: const [
-                InAppInvitation(
-                  id: 'inv-1',
-                  orgId: 'org-2',
-                  orgName: 'Club B',
-                  orgType: 'club',
-                  role: 'athlete',
-                  inviterName: 'Coach Léa',
-                ),
-                InAppInvitation(
-                  id: 'inv-2',
-                  orgId: 'org-3',
-                  orgName: 'Coach Solo',
-                  orgType: 'solo_coach',
-                  role: 'athlete',
-                ),
-              ],
-              onInvitationHandled: ({required accepted, required invitation}) async {
-                handled.add('${invitation.id}:$accepted');
-              },
+            body: ListenableBuilder(
+              listenable: account,
+              builder: (context, _) => PendingInvitationsCard(
+                apiService: api,
+                accountController: account,
+                invitations: account.pendingInvitations,
+                onInvitationHandled: ({required accepted, required invitation}) async {
+                  handled.add('${invitation.id}:$accepted');
+                },
+              ),
             ),
           ),
         ),
       );
 
-      expect(find.text('2 invitations reçues'), findsOneWidget);
-      expect(find.text('Club B'), findsOneWidget);
-      expect(find.text('Invité par Coach Léa'), findsOneWidget);
+      expect(find.byType(Card), findsNWidgets(2));
+      expect(
+        find.text('Coach Léa vous invite à rejoindre Club B'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Vous êtes invité à rejoindre Coach Solo'),
+        findsOneWidget,
+      );
 
       await tester.tap(find.text('Accepter').first);
       await tester.pumpAndSettle();
       expect(acceptedCalled, isTrue);
       expect(account.activeOrgId, 'org-2');
+      expect(find.byType(Card), findsOneWidget);
 
-      await tester.tap(find.text('Refuser').last);
+      await tester.tap(find.text('Refuser').first);
       await tester.pumpAndSettle();
       expect(declinedCalled, isTrue);
+      expect(account.pendingInvitations, isEmpty);
+      expect(find.byType(Card), findsNothing);
       expect(handled, ['inv-1:true', 'inv-2:false']);
     });
+
+    testWidgets(
+      'PendingInvitationsCard affiche des erreurs en français (expirée, adresse différente, réseau)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final auth = _FakeAuthService();
+
+        var nextStatus = 410;
+        var nextDetail = 'Invitation expired';
+
+        final api = ApiService(
+          authService: auth,
+          baseUrl: 'https://api.videolog.app',
+          httpClient: MockClient((req) async {
+            if (req.method == 'POST' &&
+                req.url.path == '/v1/me/invitations/inv-exp/accept') {
+              return http.Response(
+                jsonEncode({'detail': nextDetail}),
+                nextStatus,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final account = AccountController.forTesting(
+          authService: auth,
+          apiService: api,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: PendingInvitationsCard(
+                apiService: api,
+                accountController: account,
+                invitations: const [
+                  InAppInvitation(
+                    id: 'inv-exp',
+                    orgId: '',
+                    orgName: 'Club Alpes',
+                    inviterName: 'Coach Marc',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        // 1. Expirée (410)
+        await tester.tap(find.text('Accepter'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Cette invitation a expiré, demandez-en une nouvelle à votre coach',
+          ),
+          findsOneWidget,
+        );
+
+        // 2. Adresse e-mail différente (403)
+        expect(
+          PendingInvitationsCard.errorMessageFor(
+            const ApiException(403, 'Email mismatch', detail: 'Email mismatch'),
+          ),
+          contains('autre adresse e-mail'),
+        );
+
+        // 3. Erreur réseau (statusCode == 0)
+        expect(
+          PendingInvitationsCard.errorMessageFor(
+            const ApiException(0, 'Réseau indisponible. Vérifiez votre connexion.'),
+          ),
+          contains('Réseau indisponible'),
+        );
+      },
+    );
 
     testWidgets('OrganizationHubSheet affiche la fiche coach et permet de quitter un club', (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -431,5 +545,147 @@ void main() {
       expect(leftOrg, isTrue);
       expect(account.memberships, isEmpty);
     });
+
+    testWidgets(
+      'Un sportif nouvellement inscrit voit son invitation dès sa première connexion (Onboarding & Accueil sans org)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final auth = _FakeAuthService();
+        var accepted = false;
+
+        final api = ApiService(
+          authService: auth,
+          baseUrl: 'https://api.videolog.app',
+          httpClient: MockClient((req) async {
+            if (req.url.path == '/v1/me') {
+              return http.Response(
+                jsonEncode({
+                  'uid': 'u-new-athlete',
+                  'email': 'nouveau@videolog.app',
+                  'email_verified': false,
+                  'needs_onboarding': !accepted,
+                  'memberships': accepted
+                      ? [
+                          {
+                            'org_id': 'org-new',
+                            'role': 'athlete',
+                            'organization': {
+                              'id': 'org-new',
+                              'type': 'club',
+                              'name': 'Triathlon Nice',
+                            },
+                          },
+                        ]
+                      : [],
+                }),
+                200,
+              );
+            }
+            if (req.method == 'GET' && req.url.path == '/v1/me/invitations') {
+              return http.Response(
+                jsonEncode({
+                  'invitations': accepted
+                      ? []
+                      : [
+                          {
+                            'id': 'inv-first',
+                            'org_name': 'Triathlon Nice',
+                            'org_type': 'club',
+                            'role': 'athlete',
+                            'inviter_name': 'Coach Sophie',
+                            'status': 'pending',
+                          },
+                        ],
+                }),
+                200,
+              );
+            }
+            if (req.method == 'POST' &&
+                req.url.path == '/v1/me/invitations/inv-first/accept') {
+              accepted = true;
+              return http.Response(
+                jsonEncode({
+                  'status': 'accepted',
+                  'org_id': 'org-new',
+                  'role': 'athlete',
+                }),
+                200,
+              );
+            }
+            if (req.url.path == '/v1/me/join-requests') {
+              return http.Response(jsonEncode({'requests': []}), 200);
+            }
+            if (req.url.path == '/v1/sports') {
+              return http.Response(jsonEncode({'sports': []}), 200);
+            }
+            if (req.url.path == '/v1/me/notifications') {
+              return http.Response(
+                jsonEncode({'unread_count': 0, 'notifications': []}),
+                200,
+              );
+            }
+            if (req.url.path == '/v1/orgs/org-new/calendar') {
+              return http.Response(
+                jsonEncode({'workouts': [], 'goals': []}),
+                200,
+              );
+            }
+            return http.Response('{}', 404);
+          }),
+        );
+
+        final account = AccountController.forTesting(
+          authService: auth,
+          apiService: api,
+        );
+        await tester.runAsync(() => account.refresh(syncAthleteProfile: false));
+        expect(account.needsOnboarding, isTrue);
+        expect(account.pendingInvitations, hasLength(1));
+
+        // 1. OnboardingScreen (première connexion après inscription) affiche la carte tout en haut
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OnboardingScreen(
+              apiService: api,
+              accountController: account,
+              emailVerifiedOverride: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Coach Sophie vous invite à rejoindre Triathlon Nice'),
+          findsOneWidget,
+        );
+
+        // 2. AthleteHomeScreen sans organisation active affiche aussi l'invitation et ouvre l'espace sur Accepter
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AthleteHomeScreen(
+              apiService: api,
+              accountController: account,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Coach Sophie vous invite à rejoindre Triathlon Nice'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Accepter'));
+        await tester.pumpAndSettle();
+
+        expect(accepted, isTrue);
+        expect(account.activeOrgId, 'org-new');
+        expect(account.pendingInvitations, isEmpty);
+        expect(
+          find.text('Coach Sophie vous invite à rejoindre Triathlon Nice'),
+          findsNothing,
+        );
+      },
+    );
   });
 }

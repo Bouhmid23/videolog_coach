@@ -49,8 +49,9 @@ class _FakeAuthService extends AuthService {
 }
 
 Future<(AuthService, ApiService, AccountController)> _buildAuthenticatedHarness(
-  Future<http.Response> Function(http.Request) handler,
-) async {
+  Future<http.Response> Function(http.Request) handler, {
+  bool consentGranted = true,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final auth = _FakeAuthService();
 
@@ -71,7 +72,7 @@ Future<(AuthService, ApiService, AccountController)> _buildAuthenticatedHarness(
               'email_verified': true,
               'first_name': 'Alice',
               'last_name': 'Martin',
-              'health_consent': {'granted': true},
+              'health_consent': {'granted': consentGranted},
               'athlete_profile': {
                 'sport': 'cyclisme',
                 'level': 'intermediaire',
@@ -282,8 +283,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Forme du jour (10 s)'), findsOneWidget);
-      expect(find.text('Profil sportif & RGPD'), findsOneWidget);
-      expect(find.text('Consentement santé actif'), findsOneWidget);
+      // Consentement déjà accordé : aucun bandeau de consentement sur l'accueil
+      expect(find.text('Consentement santé requis'), findsNothing);
+      expect(find.text('Profil sportif & RGPD'), findsNothing);
+      expect(find.text('Consentement santé actif'), findsNothing);
       expect(find.textContaining('cyclisme'), findsWidgets);
 
       expect(find.text('Courbe de charge (30 j + projeté)'), findsNothing);
@@ -307,6 +310,128 @@ void main() {
       );
       expect(find.text('Étape du Tour'), findsOneWidget);
       expect(find.text('J-15'), findsOneWidget);
+    });
+
+    testWidgets('AthleteHomeScreen masque Forme du jour si déjà renseignée pour le jour J', (tester) async {
+      final fixedNow = DateTime(2026, 11, 16);
+      final (_, api, account) = (await tester.runAsync(
+        () => _buildAuthenticatedHarness((req) async {
+          if (req.url.path == '/v1/orgs/org-1/calendar') {
+            return http.Response(
+              jsonEncode({
+                'planned_workouts': [],
+                'activities': [],
+                'goals': [],
+                'weekly_totals': [],
+                'wellness': [
+                  {'date': '2026-11-16', 'sleep_h': 8.0},
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      ))!;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AthleteHomeScreen(
+            apiService: api,
+            accountController: account,
+            now: fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Forme du jour (10 s)'), findsNothing);
+      expect(find.text('Profil sportif & RGPD'), findsNothing);
+    });
+
+    testWidgets('AthleteHomeScreen affiche le bandeau de consentement uniquement si non accordé', (tester) async {
+      final fixedNow = DateTime(2026, 11, 16);
+      final (_, api, account) = (await tester.runAsync(
+        () => _buildAuthenticatedHarness(
+          (req) async {
+            if (req.url.path == '/v1/orgs/org-1/calendar') {
+              return http.Response(
+                jsonEncode({
+                  'planned_workouts': [],
+                  'activities': [],
+                  'goals': [],
+                  'weekly_totals': [],
+                }),
+                200,
+              );
+            }
+            return http.Response('{}', 404);
+          },
+          consentGranted: false,
+        ),
+      ))!;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AthleteHomeScreen(
+            apiService: api,
+            accountController: account,
+            now: fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Consentement santé requis'), findsOneWidget);
+      // Ni niveau sportif ni FC de repos sur l'accueil
+      expect(find.textContaining('FC repos'), findsNothing);
+      expect(find.textContaining('intermediaire'), findsNothing);
+    });
+
+    testWidgets('AthleteHomeScreen masque Forme du jour immédiatement après soumission', (tester) async {
+      final fixedNow = DateTime(2026, 11, 16);
+      final (_, api, account) = (await tester.runAsync(
+        () => _buildAuthenticatedHarness((req) async {
+          if (req.url.path == '/v1/orgs/org-1/calendar') {
+            return http.Response(
+              jsonEncode({
+                'planned_workouts': [],
+                'activities': [],
+                'goals': [],
+                'weekly_totals': [],
+                'wellness': [],
+              }),
+              200,
+            );
+          }
+          if (req.method == 'POST' && req.url.path == '/v1/orgs/org-1/wellness') {
+            return http.Response(jsonEncode({'ok': true}), 201);
+          }
+          return http.Response('{}', 404);
+        }),
+      ))!;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AthleteHomeScreen(
+            apiService: api,
+            accountController: account,
+            now: fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Forme du jour (10 s)'), findsOneWidget);
+
+      await tester.tap(find.text('Forme du jour (10 s)'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Valider ma forme du jour'));
+      await tester.tap(find.text('Valider ma forme du jour'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Forme du jour (10 s)'), findsNothing);
     });
 
     testWidgets('ThresholdsSheet charge /v1/me/thresholds, calcule les zones et envoie PUT', (tester) async {

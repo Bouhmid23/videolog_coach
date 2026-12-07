@@ -168,7 +168,7 @@ class UIUtils {
     labelText: labelText,
     hintText: hintText,
     prefixIcon: prefixIcon != null
-        ? Icon(prefixIcon, color: LKColors.textSecondary, size: 20)
+        ? Icon(prefixIcon, color: LKColors.textSecondary, size: 17)
         : null,
     suffixIcon: suffixIcon != null
         ? (onSuffixIconTap != null
@@ -181,13 +181,13 @@ class UIUtils {
                   tooltip: suffixTooltip,
                   onPressed: onSuffixIconTap,
                 )
-              : Icon(suffixIcon, color: LKColors.textSecondary, size: 20))
+              : Icon(suffixIcon, color: LKColors.textSecondary, size: 17))
         : null,
     suffix: suffix,
     filled: true,
     fillColor: LKColors.surface,
-    labelStyle: const TextStyle(color: LKColors.textSecondary, fontSize: 12),
-    hintStyle: const TextStyle(color: LKColors.textHint, fontSize: 12),
+    labelStyle: const TextStyle(color: LKColors.textSecondary, fontSize: 11),
+    hintStyle: const TextStyle(color: LKColors.textHint, fontSize: 11),
     prefixIconColor: LKColors.textSecondary,
     suffixIconColor: LKColors.textSecondary,
     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),

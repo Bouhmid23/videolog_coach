@@ -306,30 +306,6 @@ class _ControlsWidgetState extends State<ControlsWidget> {
     );
   }
 
-  Widget _buildRecBadge({String label = 'REC', Color color = LKColors.danger}) {
-    return Positioned(
-      bottom: -2,
-      right: -2,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.22),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: color.withValues(alpha: 0.55)),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 8,
-            color: color,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.3,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildRecordingButton(
     BuildContext context,
     RecordingController controller,
@@ -340,161 +316,151 @@ class _ControlsWidgetState extends State<ControlsWidget> {
         final isActive = controller.isRecording;
         final isPending = controller.isPending;
         final canControl = controller.canControl;
-        if (!canControl && !isActive && !isPending && !controller.loading) {
+        if (!canControl) {
           return const SizedBox.shrink();
         }
 
-        if (controller.loading || (isPending && !controller.pendingTimedOut)) {
+        final outdoor = widget.isOutdoorSunMode;
+
+        if (controller.loading || isPending) {
           final label = controller.loading
               ? controller.operationLabel
               : controller.pendingLabel;
-          return _buildControlButton(
-            icon: Icons.fiber_manual_record_rounded,
-            iconWidget: SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.2,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  isPending ? LKColors.warning : LKColors.textSecondary,
-                ),
+          return Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: outdoor
+                  ? Colors.black
+                  : LKColors.lkDarkBlue.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: outdoor ? Colors.white : LKColors.warning,
+                width: outdoor ? 1.6 : 1.2,
               ),
             ),
-            onPressed: controller.error != null
-                ? () => RecordingControls.showErrorDialog(context, controller)
-                : null,
-            tooltip: label,
-            badge: _buildRecBadge(label: '…', color: LKColors.warning),
-          );
-        }
-
-        if (controller.pendingTimedOut ||
-            (canControl && controller.state == null)) {
-          return _buildControlButton(
-            icon: Icons.refresh_rounded,
-            iconColor: LKColors.warning,
-            onPressed: () => unawaited(controller.load()),
-            tooltip: controller.pendingTimedOut
-                ? "Vérifier l'état de l'enregistrement auprès du serveur"
-                : 'État d\'enregistrement indisponible · Réessayer',
-            badge: _buildRecBadge(label: '!', color: LKColors.warning),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(LKColors.warning),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
           );
         }
 
         if (isActive) {
-          return _buildControlButton(
-            icon: canControl
-                ? Icons.stop_circle_rounded
-                : Icons.fiber_manual_record_rounded,
-            iconColor: LKColors.danger,
-            isActive: true,
-            badge: _buildRecBadge(),
-            tooltip: canControl
-                ? 'Arrêter l\'enregistrement'
-                : 'Enregistrement en cours',
-            onPressed: canControl
-                ? () =>
-                      RecordingControls.stopWithFeedback(context, controller)
-                : null,
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () =>
+                  unawaited(RecordingControls.stopWithFeedback(context, controller)),
+              child: Ink(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: outdoor ? Colors.black : LKColors.danger,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: outdoor ? Colors.white : LKColors.danger,
+                    width: outdoor ? 1.6 : 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: outdoor ? 0.65 : 0.35),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.stop_circle_rounded,
+                      size: 20,
+                      color: Colors.white,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Arrêter',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           );
         }
 
-        if (!canControl) return const SizedBox.shrink();
-
-        final hasFailed = controller.state?.status == 'failed';
-        final hasError = controller.error != null;
-
-        return _buildCircularBlurContainer(
-          badge: (hasFailed || hasError)
-              ? _buildRecBadge(label: '!', color: LKColors.danger)
-              : null,
-          child: PopupMenuButton<String>(
-            tooltip: 'Démarrer l\'enregistrement',
-            offset: const Offset(0, -140),
-            color: widget.isOutdoorSunMode ? Colors.black : LKColors.lkDarkBlue,
-            surfaceTintColor: Colors.transparent,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            shape: RoundedRectangleBorder(
-              borderRadius: UIUtils.borderRadiusAllMD,
-              side: widget.isOutdoorSunMode
-                  ? const BorderSide(color: Colors.white, width: 1.2)
-                  : BorderSide.none,
-            ),
-            icon: const Icon(
-              Icons.fiber_manual_record_rounded,
-              size: 24,
-              color: LKColors.danger,
-            ),
-            onSelected: (value) {
-              if (value == '__error__') {
-                RecordingControls.showErrorDialog(context, controller);
-                return;
-              }
-              if (value == '__failed__') {
-                RecordingControls.showServerFailureDialog(context, controller);
-                return;
-              }
-              unawaited(
-                RecordingControls.startWithFeedback(context, controller, value),
-              );
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'grid',
-                child: ListTile(
-                  leading: Icon(Icons.grid_view_rounded, size: 20),
-                  title: Text('Grille'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: () =>
+                unawaited(RecordingControls.startWithFeedback(context, controller)),
+            child: Ink(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: outdoor
+                    ? Colors.black
+                    : LKColors.lkDarkBlue.withValues(alpha: 0.92),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: outdoor
+                      ? Colors.white
+                      : LKColors.danger.withValues(alpha: 0.75),
+                  width: outdoor ? 1.6 : 1.2,
                 ),
-              ),
-              const PopupMenuItem(
-                value: 'speaker',
-                child: ListTile(
-                  leading: Icon(Icons.record_voice_over_rounded, size: 20),
-                  title: Text('Intervenant actif'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'single-speaker',
-                child: ListTile(
-                  leading: Icon(Icons.person_rounded, size: 20),
-                  title: Text('Intervenant unique'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              if (hasFailed)
-                const PopupMenuItem(
-                  value: '__failed__',
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.error_outline_rounded,
-                      size: 20,
-                      color: LKColors.danger,
-                    ),
-                    title: Text('Voir la raison de l\'échec'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: outdoor ? 0.65 : 0.35),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
                   ),
-                ),
-              if (hasError)
-                const PopupMenuItem(
-                  value: '__error__',
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.info_outline_rounded,
-                      size: 20,
-                      color: LKColors.warning,
-                    ),
-                    title: Text('Diagnostic d\'enregistrement'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
+                ],
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.fiber_manual_record_rounded,
+                    size: 18,
+                    color: LKColors.danger,
                   ),
-                ),
-            ],
+                  SizedBox(width: 8),
+                  Text(
+                    'Enregistrer ma séance',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         );
       },

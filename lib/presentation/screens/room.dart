@@ -11,6 +11,7 @@ import '../../core/mediapipe_pose_detector.dart' show PoseModelVariant;
 import '../../core/pip_service.dart';
 import '../../core/recording_controller.dart';
 import '../../core/remote_shutter_service.dart';
+import '../../data/recording_state.dart';
 import '../../data/user_role.dart';
 import '../../exts.dart';
 import '../../theme.dart';
@@ -31,6 +32,7 @@ class RoomPage extends StatefulWidget {
   final bool fastConnection;
   final String? roomName;
   final bool canControlRecording;
+  final String? participantIdentity;
   final Map<String, String> knownParticipantNames;
 
   const RoomPage(
@@ -40,6 +42,7 @@ class RoomPage extends StatefulWidget {
     this.fastConnection = false,
     this.roomName,
     this.canControlRecording = false,
+    this.participantIdentity,
     this.knownParticipantNames = const {},
     super.key,
   });
@@ -60,6 +63,8 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
   String? _gestureFeedbackMessage;
   IconData? _gestureFeedbackIcon;
   Timer? _gestureFeedbackTimer;
+  String? _activeRecordingRequestId;
+  BuildContext? _recordingRequestDialogContext;
   bool _allowPop = false;
   bool _isConfirmingExit = false;
 
@@ -179,14 +184,17 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
     _scheduleControlsAutoHide();
 
     final recordingRoomName = widget.roomName ?? widget.room.name;
+    final canSelfRecord = !widget.role.isCoach;
+    final initialIdentity = _resolveLocalIdentity();
     if (recordingRoomName != null && recordingRoomName.isNotEmpty) {
       _recordingController = RecordingController(
         roomName: recordingRoomName,
-        canControl: widget.canControlRecording,
+        participantIdentity: initialIdentity,
+        canControl: canSelfRecord,
       );
       unawaited(_recordingController!.load());
 
-      if (widget.canControlRecording) {
+      if (canSelfRecord) {
         unawaited(RemoteShutterService.instance.enable());
         _shutterSubscription =
             RemoteShutterService.instance.onShutterPressed.listen((_) {
@@ -204,8 +212,10 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
         widget.listener,
         role: widget.role,
         knownParticipantNames: widget.knownParticipantNames,
+        onRecordingRequest: _handleCoachRecordingRequest,
         onDisconnected: (reason) {
           if (!mounted) return;
+          _dismissRecordingRequestDialogIfOpen();
           _allowPop = true;
           final messenger = ScaffoldMessenger.maybeOf(context);
           if (reason == DisconnectReason.roomDeleted ||
@@ -225,6 +235,7 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
           context.pop();
         },
       );
+      _recordingController?.updateParticipantIdentity(_resolveLocalIdentity());
       if (mounted) setState(() {});
     });
 
@@ -266,9 +277,82 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  String _resolveLocalIdentity() {
+    final fromRoom = widget.room.localParticipant?.identity.trim() ?? '';
+    if (fromRoom.isNotEmpty) return fromRoom;
+    return widget.participantIdentity?.trim() ?? '';
+  }
+
+  void _dismissRecordingRequestDialogIfOpen() {
+    final dialogCtx = _recordingRequestDialogContext;
+    _recordingRequestDialogContext = null;
+    _activeRecordingRequestId = null;
+    if (dialogCtx != null && dialogCtx.mounted) {
+      Navigator.of(dialogCtx).pop<bool?>(null);
+    }
+  }
+
+  Future<void> _handleCoachRecordingRequest(
+    RecordingRequestMessage request,
+  ) async {
+    if (!mounted || widget.role.isCoach) return;
+    final controller = _recordingController;
+    if (controller == null) return;
+
+    controller.updateParticipantIdentity(_resolveLocalIdentity());
+
+    if (_activeRecordingRequestId == request.id) {
+      return;
+    }
+    _dismissRecordingRequestDialogIfOpen();
+    _activeRecordingRequestId = request.id;
+
+    final decision = await showDialog<bool?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        _recordingRequestDialogContext = dialogCtx;
+        return const RecordingRequestDialog();
+      },
+    );
+
+    if (_activeRecordingRequestId == request.id) {
+      _activeRecordingRequestId = null;
+      _recordingRequestDialogContext = null;
+    }
+
+    if (!mounted || decision == null) {
+      // Timeout de 60 s ou fermeture sans réponse : on n'envoie rien.
+      return;
+    }
+
+    if (!decision) {
+      await _vm.sendRecordingResponse(
+        requestId: request.id,
+        accepted: false,
+        destinationIdentity: request.senderIdentity,
+      );
+      return;
+    }
+
+    final started = await RecordingControls.startWithFeedback(
+      context,
+      controller,
+    );
+    if (started || controller.isRecording) {
+      await _vm.sendRecordingResponse(
+        requestId: request.id,
+        accepted: true,
+        destinationIdentity: request.senderIdentity,
+      );
+    }
+  }
+
   void _handleRemoteShutterTrigger() {
     final controller = _recordingController;
-    if (controller == null || !mounted || !widget.canControlRecording) return;
+    if (controller == null || !mounted || widget.role.isCoach) return;
+
+    controller.updateParticipantIdentity(_resolveLocalIdentity());
 
     if (controller.loading || controller.isPending) {
       debugPrint(
@@ -301,13 +385,7 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
           'REC Démarrage (K28)',
           Icons.fiber_manual_record_rounded,
         );
-        unawaited(
-          RecordingControls.startWithFeedback(
-            context,
-            controller,
-            controller.layout,
-          ),
-        );
+        unawaited(RecordingControls.startWithFeedback(context, controller));
       } else {
         final reason = controller.startBlockReason;
         if (reason != null && mounted) {
@@ -392,6 +470,25 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
                           SweatLockOverlay(
                             onUnlock: _toggleSweatLock,
                             outdoorSunMode: outdoorSunMode,
+                          ),
+                        if (_recordingController != null)
+                          Positioned(
+                            top: 0,
+                            left: 12,
+                            right: 12,
+                            child: SafeArea(
+                              bottom: false,
+                              child: Padding(
+                                padding: EdgeInsets.only(top: inPip ? 4 : 46),
+                                child: Center(
+                                  child: ActiveRecordingBanner(
+                                    controller: _recordingController!,
+                                    outdoorSunMode: outdoorSunMode,
+                                    compact: inPip,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         if (!inPip)
                           Positioned.fill(

@@ -45,9 +45,10 @@ class AthleteHomeScreen extends StatefulWidget {
 class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
   List<PlannedWorkout> _todayWorkouts = const [];
   List<CalendarGoal> _goals = const [];
-  List<InAppInvitation> _pendingInvitations = const [];
+  bool _hasTodayWellness = false;
   int _unreadNotifications = 0;
   bool _loading = true;
+  bool _fetchInFlight = false;
   String? _error;
   String? _loadedOrgId;
 
@@ -55,11 +56,13 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
   AccountController get _account =>
       widget.accountController ?? AccountController.instance;
   DateTime get _today => widget.now ?? DateTime.now();
+  List<InAppInvitation> get _pendingInvitations => _account.pendingInvitations;
 
   @override
   void initState() {
     super.initState();
     _account.addListener(_onAccountChanged);
+    WellnessCheckinSheet.submissionVersion.addListener(_onWellnessSubmitted);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _initLoad();
@@ -70,17 +73,34 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
   @override
   void dispose() {
     _account.removeListener(_onAccountChanged);
+    WellnessCheckinSheet.submissionVersion.removeListener(_onWellnessSubmitted);
     super.dispose();
+  }
+
+  Future<void> _onWellnessSubmitted() async {
+    final orgId = _account.activeOrgId;
+    final uid = _account.uid;
+    if (!mounted || orgId == null || orgId.isEmpty || uid.isEmpty) return;
+    final today = DateTime(_today.year, _today.month, _today.day);
+    final completed = await WellnessCheckinSheet.isCompletedForDay(
+      orgId: orgId,
+      uid: uid,
+      day: today,
+    );
+    if (mounted && completed && !_hasTodayWellness) {
+      setState(() => _hasTodayWellness = true);
+    }
   }
 
   void _onAccountChanged() {
     if (!mounted) return;
     final currentOrgId = _account.activeOrgId;
     setState(() {});
-    if (!_loading &&
-        (currentOrgId != _loadedOrgId ||
-            (_todayWorkouts.isEmpty && _goals.isEmpty && _error == null))) {
-      _load(showSpinner: currentOrgId != _loadedOrgId);
+    if (!_fetchInFlight &&
+        currentOrgId != null &&
+        currentOrgId.isNotEmpty &&
+        currentOrgId != _loadedOrgId) {
+      _load(showSpinner: true);
     }
   }
 
@@ -92,48 +112,59 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
   }
 
   Future<void> _load({bool showSpinner = true}) async {
-    final orgId = _account.activeOrgId;
-    final uid = _account.uid;
-    _loadedOrgId = orgId;
-    if (orgId == null || orgId.isEmpty || uid.isEmpty) {
-      if (mounted) {
+    if (_fetchInFlight) return;
+    _fetchInFlight = true;
+    try {
+      final orgId = _account.activeOrgId;
+      final uid = _account.uid;
+      _loadedOrgId = orgId;
+      if (orgId == null || orgId.isEmpty || uid.isEmpty) {
+        await _account.refreshInvitations();
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _todayWorkouts = const [];
+            _goals = const [];
+            _hasTodayWellness = false;
+            _error = null;
+          });
+        }
+        return;
+      }
+
+      if (showSpinner && mounted) {
         setState(() {
-          _loading = false;
-          _todayWorkouts = const [];
-          _goals = const [];
+          _loading = true;
           _error = null;
         });
       }
-      return;
-    }
 
-    if (showSpinner && mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
+      final today = DateTime(_today.year, _today.month, _today.day);
+      final todayIso = formatIsoDate(today);
 
-    final today = DateTime(_today.year, _today.month, _today.day);
-    final todayIso = formatIsoDate(today);
-
-    try {
       final calendarFuture = _api.fetchCalendar(
         orgId,
         from: todayIso,
         to: todayIso,
         uid: uid,
       );
-      final invitationsFuture = _fetchInvitationsSafe();
+      final localWellnessFuture = WellnessCheckinSheet.isCompletedForDay(
+        orgId: orgId,
+        uid: uid,
+        day: today,
+      );
+      final invitationsFuture = _account.refreshInvitations();
       final notificationsFuture = _fetchUnreadNotificationsSafe();
       final calendar = await calendarFuture;
-      final invitations = await invitationsFuture;
+      final localWellnessDone = await localWellnessFuture;
+      await invitationsFuture;
       final unread = await notificationsFuture;
       if (!mounted) return;
       setState(() {
         _todayWorkouts = calendar.workoutsForDay(today);
         _goals = calendar.goals;
-        _pendingInvitations = invitations;
+        _hasTodayWellness =
+            calendar.hasWellnessForDay(today) || localWellnessDone;
         _unreadNotifications = unread;
         _error = null;
         _loading = false;
@@ -150,6 +181,8 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
         _error = 'Impossible de charger votre tableau de bord.';
         _loading = false;
       });
+    } finally {
+      _fetchInFlight = false;
     }
   }
 
@@ -162,10 +195,11 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
       context,
       orgId: orgId,
       uid: uid,
-      hasHealthConsent: _account.hasHealthConsent,
       apiService: _api,
+      now: _today,
     );
     if (saved == true && mounted) {
+      setState(() => _hasTodayWellness = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Forme du jour enregistrée.'),
@@ -173,14 +207,6 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
           behavior: SnackBarBehavior.floating,
         ),
       );
-    }
-  }
-
-  Future<List<InAppInvitation>> _fetchInvitationsSafe() async {
-    try {
-      return await _api.fetchMyInvitations();
-    } catch (_) {
-      return const [];
     }
   }
 
@@ -227,10 +253,7 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
       },
     );
     if (mounted) {
-      final freshInvs = await _fetchInvitationsSafe();
-      if (mounted) {
-        setState(() => _pendingInvitations = freshInvs);
-      }
+      await _account.refreshInvitations();
     }
   }
 
@@ -313,7 +336,7 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
                                   : '$_unreadNotifications',
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 9,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -353,7 +376,7 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
                               '${_pendingInvitations.length}',
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 9,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -442,6 +465,29 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
     );
   }
 
+  Widget _buildPendingInvitationsSection() {
+    if (_pendingInvitations.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: UIUtils.md),
+      child: PendingInvitationsCard(
+        invitations: _pendingInvitations,
+        apiService: _api,
+        accountController: _account,
+        onInvitationHandled: ({
+          required bool accepted,
+          required InAppInvitation invitation,
+        }) async {
+          if (!mounted) return;
+          if (accepted) {
+            await _load(showSpinner: false);
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildBody(BuildContext context) {
     final orgId = _account.activeOrgId;
     if (orgId == null || orgId.isEmpty) {
@@ -449,7 +495,8 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: UIUtils.paddingXL,
         children: [
-          SizedBox(height: UIUtils.xxxl),
+          _buildPendingInvitationsSection(),
+          SizedBox(height: UIUtils.xl),
           const Icon(
             Icons.apartment_rounded,
             size: 48,
@@ -525,7 +572,8 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: UIUtils.paddingXL,
         children: [
-          SizedBox(height: UIUtils.xxxl),
+          _buildPendingInvitationsSection(),
+          SizedBox(height: UIUtils.xl),
           const Icon(
             Icons.cloud_off_rounded,
             size: 48,
@@ -549,58 +597,15 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
       );
     }
 
-    final user = _account.me?.user;
-    final profile = user?.athleteProfile;
     final hasConsent = _account.hasHealthConsent;
-    final activeCoaches = _account.activeMembership?.coaches ?? const [];
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: UIUtils.paddingLG,
       children: [
-        if (_pendingInvitations.isNotEmpty) ...[
-          PendingInvitationsCard(
-            invitations: _pendingInvitations,
-            apiService: _api,
-            accountController: _account,
-            onInvitationHandled: ({
-              required bool accepted,
-              required InAppInvitation invitation,
-            }) async {
-              if (!mounted) return;
-              setState(() {
-                _pendingInvitations = _pendingInvitations
-                    .where((i) => i.id != invitation.id)
-                    .toList();
-              });
-              if (accepted) {
-                await _load(showSpinner: false);
-              }
-            },
-          ),
-          SizedBox(height: UIUtils.md),
-        ],
+        _buildPendingInvitationsSection(),
 
-        // Carte Check-in Forme du jour
-        AthleteWellnessQuickCard(onTap: _openWellness),
-        SizedBox(height: UIUtils.md),
-
-        // Carte Profil basique & Consentement santé RGPD
-        AthleteProfileConsentCard(
-          profile: profile,
-          hasHealthConsent: hasConsent,
-          onTap: _openProfile,
-        ),
-        if (activeCoaches.isNotEmpty) ...[
-          SizedBox(height: UIUtils.md),
-          AthleteOrgCoachesCard(
-            coaches: activeCoaches,
-            onTapCoach: (coach) => showCoachProfileDialog(context, coach),
-          ),
-        ],
-        SizedBox(height: UIUtils.lg),
-
-        // Séance du jour
+        // Séance du jour (information principale, affichée en premier)
         Text('Séance du jour', style: UIUtils.titleSmall(context)),
         SizedBox(height: UIUtils.sm),
         if (_todayWorkouts.isEmpty)
@@ -641,6 +646,18 @@ class _AthleteHomeScreenState extends State<AthleteHomeScreen> {
             ),
             SizedBox(height: UIUtils.sm),
           ],
+
+        // Check-in Forme du jour (uniquement si non renseignée pour le jour J)
+        if (!_hasTodayWellness) ...[
+          SizedBox(height: UIUtils.md),
+          AthleteWellnessQuickCard(onTap: _openWellness),
+        ],
+
+        // Consentement santé : uniquement tant qu'il n'est pas accordé
+        if (!hasConsent) ...[
+          SizedBox(height: UIUtils.md),
+          AthleteConsentBanner(onTap: _openProfile),
+        ],
 
         if (_goals.isNotEmpty) ...[
           SizedBox(height: UIUtils.lg),

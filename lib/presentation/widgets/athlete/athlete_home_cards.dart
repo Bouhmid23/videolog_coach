@@ -69,111 +69,67 @@ class AthleteWellnessQuickCard extends StatelessWidget {
   }
 }
 
-/// Carte du profil sportif et du statut de consentement RGPD santé sur [AthleteHomeScreen].
-class AthleteProfileConsentCard extends StatelessWidget {
-  const AthleteProfileConsentCard({
-    super.key,
-    required this.profile,
-    required this.hasHealthConsent,
-    required this.onTap,
-  });
+/// Bandeau d'invitation à donner le consentement santé RGPD sur [AthleteHomeScreen].
+///
+/// Affiché uniquement tant que le consentement n'est pas accordé : une fois
+/// accordé, le profil reste accessible depuis l'AppBar et le menu Compte.
+class AthleteConsentBanner extends StatelessWidget {
+  const AthleteConsentBanner({super.key, required this.onTap});
 
-  final ServerAthleteProfile? profile;
-  final bool hasHealthConsent;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final consentColor = hasHealthConsent ? LKColors.success : LKColors.warning;
-    final basicParts = <String>[
-      if (profile != null) profile!.sport,
-      if (profile != null) profile!.level,
-      if (hasHealthConsent && profile?.hrMax != null)
-        'FC max ${profile!.hrMax} bpm',
-      if (hasHealthConsent && profile?.hrRest != null)
-        'FC repos ${profile!.hrRest} bpm',
-      if (hasHealthConsent && profile?.weightKg != null)
-        '${profile!.weightKg!.toStringAsFixed(1)} kg',
-    ];
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: UIUtils.borderRadiusAllMD,
-      child: Container(
-        padding: UIUtils.paddingMD,
-        decoration: BoxDecoration(
-          color: LKColors.surfaceElevated,
-          borderRadius: UIUtils.borderRadiusAllMD,
-          border: Border.all(color: LKColors.border, width: 0.6),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: consentColor.withValues(alpha: 0.14),
-                borderRadius: UIUtils.borderRadiusAllSM,
+    return Semantics(
+      button: true,
+      label: 'Consentement santé requis. Renseigner mon profil.',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: UIUtils.borderRadiusAllMD,
+        child: Container(
+          padding: UIUtils.paddingMD,
+          decoration: BoxDecoration(
+            color: LKColors.warning.withValues(alpha: 0.1),
+            borderRadius: UIUtils.borderRadiusAllMD,
+            border: Border.all(color: LKColors.warning.withValues(alpha: 0.4)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: LKColors.warning.withValues(alpha: 0.16),
+                  borderRadius: UIUtils.borderRadiusAllSM,
+                ),
+                child: const Icon(
+                  Icons.privacy_tip_outlined,
+                  color: LKColors.warning,
+                  size: 20,
+                ),
               ),
-              child: Icon(
-                hasHealthConsent
-                    ? Icons.verified_user_rounded
-                    : Icons.privacy_tip_outlined,
-                color: consentColor,
-                size: 20,
+              SizedBox(width: UIUtils.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Consentement santé requis',
+                      style: UIUtils.titleSmall(context),
+                    ),
+                    Text(
+                      'Complétez votre profil pour personnaliser vos alertes.',
+                      style: UIUtils.bodySmall(context),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            SizedBox(width: UIUtils.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        'Profil sportif & RGPD',
-                        style: UIUtils.titleSmall(context),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: consentColor.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          hasHealthConsent
-                              ? 'Consentement santé actif'
-                              : 'Consentement requis',
-                          style: TextStyle(
-                            color: consentColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    basicParts.isNotEmpty
-                        ? basicParts.join(' · ')
-                        : 'Renseigner votre sport, niveau et consentement santé',
-                    style: UIUtils.bodySmall(context),
-                  ),
-                ],
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: LKColors.warning,
               ),
-            ),
-            const Icon(
-              Icons.chevron_right_rounded,
-              color: LKColors.textSecondary,
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

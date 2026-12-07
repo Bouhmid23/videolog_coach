@@ -22,10 +22,14 @@ import '../widgets/shimmer_skeleton.dart';
 class RoomsScreen extends StatefulWidget {
   const RoomsScreen({
     this.embeddedInShell = false,
+    this.apiService,
+    this.accountController,
     super.key,
   });
 
   final bool embeddedInShell;
+  final ApiService? apiService;
+  final AccountController? accountController;
 
   @override
   State<RoomsScreen> createState() => _RoomsScreenState();
@@ -39,13 +43,32 @@ class _RoomsScreenState extends State<RoomsScreen> {
   String? _error;
   String? _loadedOrgId;
 
-  int get _liveCount => _rooms.where((r) => r.participantCount > 0).length;
-  int get _recordingCount => _rooms.where((r) => r.isRecording).length;
+  ApiService get _api => widget.apiService ?? ApiService.instance;
+  AccountController get _account =>
+      widget.accountController ?? AccountController.instance;
+
+  /// Sessions en direct filtrées exclusivement sur l'organisme actif.
+  List<MobileRoom> get _visibleRooms {
+    final orgId = _account.activeOrgId;
+    if (orgId == null || orgId.isEmpty) return const [];
+    final orgRoomNames = _orgSessions.map((s) => s.roomName).toSet();
+    return _rooms.where((room) {
+      final roomOrgId = room.orgId?.trim();
+      if (roomOrgId != null && roomOrgId.isNotEmpty) {
+        return roomOrgId == orgId;
+      }
+      return orgRoomNames.contains(room.name);
+    }).toList(growable: false);
+  }
+
+  int get _liveCount =>
+      _visibleRooms.where((r) => r.participantCount > 0).length;
+  int get _recordingCount => _visibleRooms.where((r) => r.isRecording).length;
 
   @override
   void initState() {
     super.initState();
-    AccountController.instance.addListener(_onAccountChanged);
+    _account.addListener(_onAccountChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _initLoad();
@@ -55,14 +78,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
 
   @override
   void dispose() {
-    AccountController.instance.removeListener(_onAccountChanged);
+    _account.removeListener(_onAccountChanged);
     super.dispose();
   }
 
   void _onAccountChanged() {
     if (!mounted) return;
     _loadAthleteProfile();
-    final currentOrgId = AccountController.instance.activeOrgId;
+    final currentOrgId = _account.activeOrgId;
     setState(() {});
     if (!_loading && currentOrgId != _loadedOrgId) {
       _load(showSpinner: true);
@@ -70,8 +93,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   Future<void> _initLoad() async {
-    if (!AccountController.instance.hasLoaded) {
-      await AccountController.instance.refresh();
+    if (!_account.hasLoaded) {
+      await _account.refresh();
     }
     await _loadAthleteProfile();
     await _load();
@@ -87,6 +110,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final updated = await showAthleteProfileSheet(
       context,
       initialProfile: _athleteProfile,
+      apiService: _api,
+      accountController: _account,
     );
     if (updated != null && mounted) {
       setState(() => _athleteProfile = updated);
@@ -94,6 +119,20 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   Future<void> _load({bool showSpinner = true}) async {
+    final orgId = _account.activeOrgId;
+    _loadedOrgId = orgId;
+    if (orgId == null || orgId.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _rooms = const [];
+          _orgSessions = const [];
+          _error = null;
+          _loading = false;
+        });
+      }
+      return;
+    }
+
     if (showSpinner && mounted) {
       setState(() {
         _loading = true;
@@ -102,20 +141,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
     }
 
     try {
-      final orgId = AccountController.instance.activeOrgId;
-      _loadedOrgId = orgId;
-      final futures = <Future<dynamic>>[
-        ApiService.getRooms(),
-        if (orgId != null && orgId.isNotEmpty)
-          ApiService.instance.fetchOrgSessions(orgId),
-      ];
-      final results = await Future.wait(futures);
+      final results = await Future.wait<dynamic>([
+        _api.fetchRooms(),
+        _api.fetchOrgSessions(orgId),
+      ]);
       if (!mounted) return;
       setState(() {
         _rooms = results[0] as List<MobileRoom>;
-        _orgSessions = results.length > 1
-            ? results[1] as List<OrgSession>
-            : const [];
+        _orgSessions = results[1] as List<OrgSession>;
         _error = null;
         _loading = false;
       });
@@ -155,7 +188,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   Future<void> _createSession() async {
-    final orgId = AccountController.instance.activeOrgId;
+    final orgId = _account.activeOrgId;
     if (orgId == null || orgId.isEmpty) return;
 
     final created = await showCreateSessionSheet(context, orgId: orgId);
@@ -167,7 +200,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final joinNow = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Séance créée'),
+        title: const Text('Session créée'),
         content: Text(
           '« ${created.displayTitle} » est prête. Voulez-vous rejoindre le flux en direct maintenant ?',
         ),
@@ -193,17 +226,94 @@ class _RoomsScreenState extends State<RoomsScreen> {
           participantCount: 0,
           recording: false,
           recordingStatus: 'not_started',
-          canControlRecording: AccountController.instance.canManageSessions,
+          canControlRecording: _account.canManageSessions,
         ),
       );
     }
   }
 
+  Widget _buildOrgFilterBar(BuildContext context) {
+    final memberships = _account.memberships;
+    if (memberships.length <= 1) return const SizedBox.shrink();
+
+    final activeOrgId = _account.activeOrgId;
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: UIUtils.lg,
+        vertical: UIUtils.sm,
+      ),
+      decoration: const BoxDecoration(
+        color: LKColors.surfaceElevated,
+        border: Border(
+          bottom: BorderSide(color: LKColors.border, width: 0.6),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < memberships.length; i++) ...[
+              if (i > 0) SizedBox(width: UIUtils.sm),
+              ChoiceChip(
+                avatar: Icon(
+                  Icons.apartment_rounded,
+                  size: 15,
+                  color: memberships[i].orgId == activeOrgId
+                      ? LKColors.primary
+                      : LKColors.textSecondary,
+                ),
+                label: Text(memberships[i].displayOrgName),
+                selected: memberships[i].orgId == activeOrgId,
+                selectedColor: LKColors.primary.withValues(alpha: 0.18),
+                backgroundColor: LKColors.surface,
+                side: BorderSide(
+                  color: memberships[i].orgId == activeOrgId
+                      ? LKColors.primary
+                      : LKColors.border,
+                ),
+                labelStyle: UIUtils.bodySmall(context).copyWith(
+                  color: memberships[i].orgId == activeOrgId
+                      ? LKColors.primary
+                      : LKColors.textPrimary,
+                  fontWeight: memberships[i].orgId == activeOrgId
+                      ? FontWeight.w700
+                      : FontWeight.w500,
+                ),
+                onSelected: (selected) {
+                  if (selected && memberships[i].orgId != activeOrgId) {
+                    unawaited(_account.selectOrganization(memberships[i].orgId));
+                  }
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCreateSessionButton(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton.icon(
+        onPressed: _createSession,
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: const Text('Nouvelle session'),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 44),
+          shape: RoundedRectangleBorder(
+            borderRadius: UIUtils.borderRadiusAllMD,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final account = AccountController.instance;
+    final account = _account;
     final activeMembership = account.activeMembership;
-    final canCreate = account.canManageSessions && account.activeOrgId != null;
 
     return DefaultTabController(
       length: 2,
@@ -269,6 +379,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     ),
                     onPressed: () => showOrganizationHubSheet(
                       context,
+                      apiService: _api,
+                      accountController: _account,
                       onChanged: () {
                         if (mounted) {
                           _load(showSpinner: false);
@@ -288,56 +400,78 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     ),
                     tooltip: 'Profil sportif & santé',
                   ),
-                  IconButton(
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    onPressed: _loading ? null : () => _load(showSpinner: false),
+                  PopupMenuButton<String>(
+                    tooltip: 'Plus d’options',
+                    color: LKColors.surfaceElevated,
                     icon: UIUtils.textPrimaryIcon(
-                      Icons.refresh_rounded,
-                      size: 24,
+                      Icons.more_vert_rounded,
+                      size: 22,
                     ),
-                    tooltip: 'Actualiser',
-                  ),
-                  IconButton(
                     constraints: const BoxConstraints(
                       minWidth: 48,
                       minHeight: 48,
                     ),
-                    onPressed: () async {
-                      final confirmed = await context.showSignOutDialog();
-                      if (confirmed == true) {
-                        await AuthService.instance.signOut();
+                    onSelected: (value) async {
+                      if (value == 'refresh') {
+                        if (!_loading) await _load(showSpinner: false);
+                      } else if (value == 'sign_out') {
+                        final confirmed = await context.showSignOutDialog();
+                        if (confirmed == true) {
+                          await AuthService.instance.signOut();
+                        }
                       }
                     },
-                    icon: UIUtils.textPrimaryIcon(
-                      Icons.logout_rounded,
-                      size: 24,
-                    ),
-                    tooltip: 'Se déconnecter',
+                    itemBuilder: (ctx) => [
+                      PopupMenuItem<String>(
+                        value: 'refresh',
+                        enabled: !_loading,
+                        child: const Row(
+                          children: [
+                            Icon(
+                              Icons.refresh_rounded,
+                              size: 18,
+                              color: LKColors.textPrimary,
+                            ),
+                            SizedBox(width: 10),
+                            Text('Actualiser'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'sign_out',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.logout_rounded,
+                              size: 18,
+                              color: LKColors.danger,
+                            ),
+                            SizedBox(width: 10),
+                            Text(
+                              'Se déconnecter',
+                              style: TextStyle(color: LKColors.danger),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                   SizedBox(width: UIUtils.xs),
                 ],
                 bottom: const TabBar(
                   indicatorColor: LKColors.primary,
                   labelColor: LKColors.primary,
+                  labelStyle: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                   unselectedLabelColor: LKColors.textSecondary,
                   tabs: [
                     Tab(text: 'En direct'),
-                    Tab(text: 'Séances & Relecture'),
+                    Tab(text: 'Relecture'),
                   ],
                 ),
               ),
-        floatingActionButton: canCreate
-            ? FloatingActionButton.extended(
-                onPressed: _createSession,
-                backgroundColor: LKColors.primary,
-                foregroundColor: Colors.white,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Nouvelle séance'),
-              )
-            : null,
         body: SafeArea(
           child: Column(
             children: [
@@ -355,10 +489,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     unselectedLabelColor: LKColors.textSecondary,
                     tabs: [
                       Tab(text: 'En direct'),
-                      Tab(text: 'Séances & Relecture'),
+                      Tab(text: 'Relecture'),
                     ],
                   ),
                 ),
+              _buildOrgFilterBar(context),
               Expanded(
                 child: TabBarView(
                   children: [
@@ -387,6 +522,17 @@ class _RoomsScreenState extends State<RoomsScreen> {
       return const RoomsListSkeleton();
     }
 
+    final orgId = _account.activeOrgId;
+    if (orgId == null || orgId.isEmpty) {
+      return RoomsMessageState(
+        icon: Icons.apartment_rounded,
+        title: 'Aucune organisation active',
+        message: 'Finalisez votre onboarding ou acceptez une invitation.',
+        actionLabel: 'Actualiser',
+        onAction: _load,
+      );
+    }
+
     if (_error != null) {
       return RoomsMessageState(
         icon: Icons.cloud_off_rounded,
@@ -397,49 +543,61 @@ class _RoomsScreenState extends State<RoomsScreen> {
       );
     }
 
-    if (_rooms.isEmpty) {
+    final canCreate = _account.canManageSessions && orgId.isNotEmpty;
+    final rooms = _visibleRooms;
+    final orgName = _account.activeMembership?.displayOrgName;
+    if (rooms.isEmpty) {
       return RoomsMessageState(
         icon: Icons.videocam_off_rounded,
         title: 'Aucune session en cours',
-        message:
-            'Aucune room active n\'est ouverte pour votre compte actuellement. '
-            'Consultez l\'onglet Relecture ou créez une séance.',
+        message: orgName != null && orgName.isNotEmpty
+            ? 'Aucune session active n\'est ouverte pour $orgName actuellement. '
+                'Consultez l\'onglet Relecture ou changez d\'organisme.'
+            : 'Aucune session active n\'est ouverte pour votre compte actuellement. '
+                'Consultez l\'onglet Relecture ou créez une session.',
         actionLabel: 'Actualiser',
         onAction: _load,
+        topWidget: canCreate ? _buildCreateSessionButton(context) : null,
       );
     }
 
-    final account = AccountController.instance;
     return ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.fromLTRB(
         UIUtils.lg,
         UIUtils.md,
         UIUtils.lg,
-        UIUtils.xxl + 64,
+        UIUtils.xl,
       ),
-      itemCount: _rooms.length + 1,
+      itemCount: rooms.length + 1,
       separatorBuilder: (_, _) => SizedBox(height: UIUtils.md),
       itemBuilder: (context, index) {
         if (index == 0) {
-          return RoomsHeaderCard(
-            displayName: account.displayName,
+          final header = RoomsHeaderCard(
+            displayName: _account.displayName,
+            orgName: orgName,
             athleteProfile: _athleteProfile,
-            roomsCount: _rooms.length,
+            roomsCount: rooms.length,
             liveCount: _liveCount,
             recordingCount: _recordingCount,
             onEditAthleteProfile: _editAthleteProfile,
           );
+          if (!canCreate) return header;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildCreateSessionButton(context),
+              SizedBox(height: UIUtils.md),
+              header,
+            ],
+          );
         }
-        final room = _rooms[index - 1];
-        final effectiveOrgId = room.orgId ?? account.activeOrgId;
+        final room = rooms[index - 1];
         return MobileRoomCard(
           room: room,
-          effectiveOrgId: effectiveOrgId,
+          effectiveOrgId: orgId,
           onJoin: () => _openRoom(room),
-          onOpenReplay: effectiveOrgId != null
-              ? () => _openReplay(effectiveOrgId, room.name)
-              : null,
+          onOpenReplay: () => _openReplay(orgId, room.name),
         );
       },
     );
@@ -450,7 +608,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
       return const RoomsListSkeleton();
     }
 
-    final orgId = AccountController.instance.activeOrgId;
+    final orgId = _account.activeOrgId;
     if (orgId == null || orgId.isEmpty) {
       return RoomsMessageState(
         icon: Icons.apartment_rounded,
@@ -464,9 +622,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
     if (_orgSessions.isEmpty) {
       return RoomsMessageState(
         icon: Icons.video_library_outlined,
-        title: 'Aucune séance enregistrée',
+        title: 'Aucune session enregistrée',
         message:
-            'Les séances créées dans votre organisation apparaîtront ici avec leur vidéo, télémétrie et marqueurs.',
+            'Les sessions créées dans votre organisation apparaîtront ici avec leur vidéo, télémétrie et marqueurs.',
         actionLabel: 'Actualiser',
         onAction: _load,
       );
@@ -478,7 +636,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
         UIUtils.lg,
         UIUtils.md,
         UIUtils.lg,
-        UIUtils.xxl + 64,
+        UIUtils.xl,
       ),
       itemCount: _orgSessions.length,
       separatorBuilder: (_, _) => SizedBox(height: UIUtils.md),

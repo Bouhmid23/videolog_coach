@@ -71,7 +71,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
     final title = _titleCtrl.text.trim();
     if (title.length < 2) {
       setState(
-        () => _error = 'Le titre de la séance doit contenir au moins 2 caractères.',
+        () => _error = 'Le titre de la session doit contenir au moins 2 caractères.',
       );
       return;
     }
@@ -99,7 +99,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = 'Impossible de créer la séance.';
+        _error = 'Impossible de créer la session.';
         _submitting = false;
       });
     }
@@ -144,7 +144,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
                   SizedBox(width: UIUtils.sm),
                   Expanded(
                     child: Text(
-                      'Nouvelle séance',
+                      'Nouvelle session',
                       style: UIUtils.titleMedium(context),
                     ),
                   ),
@@ -159,7 +159,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
               TextField(
                 controller: _titleCtrl,
                 decoration: UIUtils.inputDecoration(
-                  labelText: 'Titre de la séance *',
+                  labelText: 'Titre de la session *',
                   hintText: 'Ex: Fractionné seuil — Groupe A',
                   prefixIcon: Icons.title_rounded,
                 ),
@@ -210,7 +210,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
                   Text(
                     _selectedGroupId != null && _selectedParticipantUids.isEmpty
                         ? 'Sans sélection individuelle, tous les membres du groupe seront invités.'
-                        : 'Sélectionnez les athlètes/coachs participant à la séance.',
+                        : 'Sélectionnez les athlètes/coachs participant à la session.',
                     style: UIUtils.bodySmall(context),
                   ),
                   SizedBox(height: UIUtils.sm),
@@ -283,7 +283,7 @@ class _CreateSessionSheetState extends State<CreateSessionSheet> {
                         ),
                       )
                     : const Icon(Icons.check_rounded, size: 18),
-                label: Text(_submitting ? 'Création…' : 'Créer la séance'),
+                label: Text(_submitting ? 'Création…' : 'Créer la session'),
               ),
             ],
           ),

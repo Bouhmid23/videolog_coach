@@ -36,6 +36,7 @@ class AccountController extends ChangeNotifier {
   AccountMe? _me;
   String? _activeOrgId;
   String? _pendingInviteToken;
+  List<InAppInvitation> _pendingInvitations = const [];
   bool _loading = false;
   String? _error;
   String? _loadedForUid;
@@ -45,6 +46,8 @@ class AccountController extends ChangeNotifier {
   bool get loading => _loading;
   String? get error => _error;
   String? get pendingInviteToken => _pendingInviteToken;
+  List<InAppInvitation> get pendingInvitations => _pendingInvitations;
+  int get pendingInvitationsCount => _pendingInvitations.length;
 
   List<OrgMembership> get memberships => _me?.memberships ?? const [];
 
@@ -145,15 +148,77 @@ class AccountController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refresh({bool syncAthleteProfile = true}) {
+  Future<void> refresh({
+    bool syncAthleteProfile = true,
+    bool includeInvitations = true,
+  }) {
     final existing = _inFlight;
     if (existing != null) return existing;
-    final future = _doRefresh(syncAthleteProfile: syncAthleteProfile);
+    final future = _doRefresh(
+      syncAthleteProfile: syncAthleteProfile,
+      includeInvitations: includeInvitations,
+    );
     _inFlight = future.whenComplete(() => _inFlight = null);
     return _inFlight!;
   }
 
-  Future<void> _doRefresh({required bool syncAthleteProfile}) async {
+  /// Charge les invitations en attente (`/v1/me/invitations`) et met à jour
+  /// les écrans abonnés (accueil, onboarding, hub organisations).
+  Future<List<InAppInvitation>> refreshInvitations({bool notify = true}) async {
+    if (!_auth.isSignedIn) {
+      if (_pendingInvitations.isNotEmpty) {
+        _pendingInvitations = const [];
+        if (notify) notifyListeners();
+      }
+      return const [];
+    }
+    try {
+      final fetched = await _api.fetchMyInvitations();
+      final changed = !_sameInvitations(_pendingInvitations, fetched);
+      _pendingInvitations = List<InAppInvitation>.unmodifiable(fetched);
+      if (notify && changed) notifyListeners();
+    } on ApiException catch (e) {
+      if (e.isUnauthorized) {
+        await _auth.signOut();
+      }
+    } catch (_) {
+      // Silencieux : ne bloque pas la navigation en cas d'indisponibilité réseau.
+    }
+    return _pendingInvitations;
+  }
+
+  static bool _sameInvitations(
+    List<InAppInvitation> a,
+    List<InAppInvitation> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].status != b[i].status ||
+          a[i].orgName != b[i].orgName ||
+          a[i].inviterName != b[i].inviterName) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Retire immédiatement une invitation traitée localement (acceptée ou refusée).
+  void removePendingInvitation(String invitationId) {
+    final trimmed = invitationId.trim();
+    if (trimmed.isEmpty) return;
+    final next = _pendingInvitations
+        .where((inv) => inv.id != trimmed)
+        .toList(growable: false);
+    if (next.length == _pendingInvitations.length) return;
+    _pendingInvitations = List<InAppInvitation>.unmodifiable(next);
+    notifyListeners();
+  }
+
+  Future<void> _doRefresh({
+    required bool syncAthleteProfile,
+    required bool includeInvitations,
+  }) async {
     // Diffère d'une microtask afin de ne jamais déclencher notifyListeners()
     // synchronement pendant initState(), build() ou LayoutBuilder.
     await Future<void>.microtask(() {});
@@ -188,6 +253,10 @@ class AccountController extends ChangeNotifier {
           await _syncLocalAthleteProfile(prefs, currentUid, fetched.user);
         }
       }
+
+      if (includeInvitations) {
+        await refreshInvitations(notify: false);
+      }
     } on ApiException catch (e) {
       _error = e.message;
       if (e.isUnauthorized) {
@@ -219,6 +288,7 @@ class AccountController extends ChangeNotifier {
   void clear() {
     _me = null;
     _activeOrgId = null;
+    _pendingInvitations = const [];
     _loadedForUid = null;
     _error = null;
     _loading = false;

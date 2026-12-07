@@ -301,29 +301,57 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
           ),
         ],
       ),
-      floatingActionButton: (orgId != null && orgId.isNotEmpty)
-          ? FloatingActionButton.extended(
-              onPressed: _uploading ? null : _importActivity,
-              backgroundColor: LKColors.primary,
-              foregroundColor: Colors.white,
-              icon: _uploading
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.upload_file_rounded),
-              label: Text(_uploading ? 'Import...' : 'Importer FIT / GPX'),
-            )
-          : null,
       body: SafeArea(
-        child: RefreshIndicator(
-          color: LKColors.primary,
-          onRefresh: () => _load(showSpinner: false),
-          child: _buildBody(context, orgId),
+        child: Column(
+          children: [
+            if (orgId != null && orgId.isNotEmpty) _buildImportBar(),
+            Expanded(
+              child: RefreshIndicator(
+                color: LKColors.primary,
+                onRefresh: () => _load(showSpinner: false),
+                child: _buildBody(context, orgId),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Barre d'action au-dessus de la liste (remplace l'ancien bouton flottant
+  /// qui masquait le bas des activités).
+  Widget _buildImportBar() {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: UIUtils.lg,
+        vertical: UIUtils.sm,
+      ),
+      decoration: const BoxDecoration(
+        color: LKColors.surfaceElevated,
+        border: Border(
+          bottom: BorderSide(color: LKColors.border, width: 0.6),
+        ),
+      ),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: FilledButton.icon(
+          onPressed: _uploading ? null : _importActivity,
+          icon: _uploading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.upload_file_rounded, size: 18),
+          label: Text(_uploading ? 'Import...' : 'Importer FIT / GPX'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 40),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+          ),
         ),
       ),
     );
@@ -414,7 +442,7 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
         UIUtils.lg,
         UIUtils.md,
         UIUtils.lg,
-        UIUtils.xxl + 72,
+        UIUtils.xxl,
       ),
       itemCount: _activities.length,
       separatorBuilder: (_, _) => SizedBox(height: UIUtils.md),

@@ -76,6 +76,20 @@ class MyApp extends StatelessWidget {
       theme: LiveKitTheme().buildThemeData(context),
       title: 'VideoLog OnAir',
       routerConfig: goRouter,
+      // Respecte le réglage de taille de police du système, mais borné pour
+      // préserver la mise en page sur petit écran.
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: mq.textScaler.clamp(
+              minScaleFactor: 0.9,
+              maxScaleFactor: 1.2,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
     );
   }
 }

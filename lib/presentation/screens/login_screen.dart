@@ -272,7 +272,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         // Logo Section
                         AnimatedContainer(
                           duration: UIUtils.animationDuration,
-                          padding: UIUtils.paddingXXL,
+                          padding: UIUtils.paddingXL,
                           decoration: BoxDecoration(
                             borderRadius: UIUtils.borderRadiusAllXL,
                             border: Border.all(
@@ -305,7 +305,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Text(
-                                      'Videolog Sport',
+                                      'Videolog OnAir',
                                       style: UIUtils.titleLarge(context)
                                           .copyWith(
                                             fontSize: 20,
@@ -315,9 +315,11 @@ class _LoginScreenState extends State<LoginScreen> {
                                     SizedBox(height: UIUtils.xs),
                                     Text(
                                       'Performance · Coaching · Live',
-                                      style: UIUtils.bodySmall(
+                                      style: UIUtils.labelMedium(
                                         context,
-                                      ).copyWith(color: LKColors.textSecondary),
+                                      ).copyWith(
+                                          color: LKColors.textSecondary,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -325,7 +327,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ],
                           ),
                         ),
-                        SizedBox(height: UIUtils.xxl),
+                        SizedBox(height: UIUtils.xl),
 
                         // Login Card
                         Card(
@@ -341,7 +343,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           child: Padding(
-                            padding: UIUtils.paddingXXL,
+                            padding: UIUtils.paddingXL,
                             child: Form(
                               key: _formKey,
                               autovalidateMode:
@@ -355,12 +357,12 @@ class _LoginScreenState extends State<LoginScreen> {
                                         ? 'Créer un compte'
                                         : 'Connexion',
                                     style: UIUtils.titleLarge(context).copyWith(
-                                      fontSize: 28,
+                                      fontSize: 24,
                                       fontWeight: FontWeight.w700,
                                     ),
                                     textAlign: TextAlign.center,
                                   ),
-                                  SizedBox(height: UIUtils.xxl),
+                                  SizedBox(height: UIUtils.xl),
 
                                   // Email & Password Fields (with Autofill)
                                   AutofillGroup(
@@ -421,7 +423,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   !_obscurePassword,
                                             ),
                                           ),
-                                          style: UIUtils.bodyLarge(context),
+                                          style: UIUtils.bodySmall(context),
                                           cursorColor: LKColors.primary,
                                         ),
                                       ],
@@ -471,6 +473,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                             : _openForgotPasswordDialog,
                                         child: const Text(
                                           'Mot de passe oublié ?',
+                                          style : TextStyle(fontSize : 11),
                                         ),
                                       ),
                                     ),
@@ -490,8 +493,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                     child: CheckboxListTile(
                                       value: _rememberMe,
                                       contentPadding: UIUtils
-                                          .paddingHorizontalMD
-                                          .add(UIUtils.paddingVerticalSM),
+                                          .paddingHorizontalSM
+                                          .add(UIUtils.paddingVerticalXS),
                                       title: Text(
                                         'Se souvenir de moi',
                                         style: UIUtils.bodySmall(context),
@@ -511,7 +514,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ),
                                     ),
                                   ),
-                                  SizedBox(height: UIUtils.xxl),
+                                  SizedBox(height: UIUtils.xl),
 
                                   // Login / SignUp Button
                                   FilledButton.icon(

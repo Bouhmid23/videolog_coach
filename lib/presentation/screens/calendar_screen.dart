@@ -144,8 +144,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
       context,
       orgId: orgId,
       uid: uid,
-      hasHealthConsent: _account.hasHealthConsent,
       apiService: _api,
+      now: _today,
     );
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

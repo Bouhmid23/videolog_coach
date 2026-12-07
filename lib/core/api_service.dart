@@ -468,14 +468,16 @@ class ApiService extends _ApiClientBase
 
   static Future<RecordingState> startRecording(
     String roomName, {
-    String layout = 'grid',
-  }) => instance.requestStartRecording(roomName, layout: layout);
+    required String participant,
+  }) => instance.requestStartRecording(roomName, participant: participant);
 
-  static Future<RecordingState> stopRecording(String roomName) =>
-      instance.requestStopRecording(roomName);
+  static Future<RecordingState> stopRecording(
+    String roomName, {
+    required String participant,
+  }) => instance.requestStopRecording(roomName, participant: participant);
 
-  static Future<RecordingState> getRecording(String roomName) =>
-      instance.fetchRecording(roomName);
+  static Future<List<RecordingState>> getRecordings(String roomName) =>
+      instance.fetchRecordings(roomName);
 }
 
 class ApiException implements Exception {
@@ -498,6 +500,8 @@ class ApiException implements Exception {
   bool get isUnprocessable => statusCode == 422;
 
   bool get isTooManyRequests => statusCode == 429;
+
+  bool get isBadGateway => statusCode == 502;
 
   @override
   String toString() => message;

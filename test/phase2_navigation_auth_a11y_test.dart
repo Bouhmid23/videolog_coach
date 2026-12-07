@@ -516,6 +516,29 @@ void main() {
         semanticsHandle.dispose();
       }
     });
+
+    testWidgets('WellnessCheckinSheet garde le bouton Valider visible sans scroll sur petit écran', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 560));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: WellnessCheckinSheet(orgId: 'org-1', uid: 'u-1'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final button = find.text('Valider ma forme du jour');
+      expect(button, findsOneWidget);
+      final rect = tester.getRect(button);
+      expect(rect.bottom, lessThanOrEqualTo(560));
+      expect(rect.top, greaterThanOrEqualTo(0));
+    });
   });
 }
 

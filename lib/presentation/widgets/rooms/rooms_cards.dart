@@ -16,6 +16,7 @@ class RoomsHeaderCard extends StatelessWidget {
     required this.liveCount,
     required this.recordingCount,
     required this.onEditAthleteProfile,
+    this.orgName,
   });
 
   final String displayName;
@@ -24,9 +25,11 @@ class RoomsHeaderCard extends StatelessWidget {
   final int liveCount;
   final int recordingCount;
   final VoidCallback onEditAthleteProfile;
+  final String? orgName;
 
   @override
   Widget build(BuildContext context) {
+
     return Container(
       padding: UIUtils.paddingXL,
       decoration: BoxDecoration(
@@ -52,84 +55,13 @@ class RoomsHeaderCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'BON RETOUR',
-                      style: UIUtils.bodySmall(context).copyWith(
-                        color: LKColors.secondary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    SizedBox(height: UIUtils.xs),
-                    Text(
+                child: Text(
                       'Bonjour $displayName',
                       style: UIUtils.titleLarge(
                         context,
-                      ).copyWith(fontSize: 22, fontWeight: FontWeight.w700),
+                      ).copyWith(fontSize: 19, fontWeight: FontWeight.w700),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                    ),
-                    SizedBox(height: UIUtils.xs),
-                    Text(
-                      'Choisissez la session à rejoindre.',
-                      style: UIUtils.bodySmall(
-                        context,
-                      ).copyWith(color: LKColors.textHint),
-                    ),
-                    SizedBox(height: UIUtils.sm),
-                    InkWell(
-                      onTap: onEditAthleteProfile,
-                      borderRadius: UIUtils.borderRadiusAllFull,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: LKColors.primary.withValues(alpha: 0.14),
-                          borderRadius: UIUtils.borderRadiusAllFull,
-                          border: Border.all(
-                            color: LKColors.primary.withValues(alpha: 0.35),
-                            width: 0.6,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.monitor_heart_rounded,
-                              size: 14,
-                              color: LKColors.primary,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                athleteProfile.healthConsentGranted
-                                    ? '${athleteProfile.sport} • ${athleteProfile.weightKg.toStringAsFixed(0)} kg • FCmax ${athleteProfile.maxHeartRate} bpm'
-                                    : '${athleteProfile.sport} • ${athleteProfile.effectiveAgeYears} ans • Seuils défaut',
-                                style: UIUtils.bodySmall(context).copyWith(
-                                  color: LKColors.textPrimary,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            const Icon(
-                              Icons.edit_rounded,
-                              size: 12,
-                              color: LKColors.textSecondary,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
               SizedBox(width: UIUtils.md),
@@ -192,13 +124,13 @@ class RoomsHeaderCard extends StatelessWidget {
             value,
             style: UIUtils.titleSmall(
               context,
-            ).copyWith(color: color, fontSize: 18, fontWeight: FontWeight.w700),
+            ).copyWith(color: color, fontSize: 17, fontWeight: FontWeight.w700),
           ),
           Text(
             label,
             style: UIUtils.bodySmall(
               context,
-            ).copyWith(color: LKColors.textHint, fontSize: 10),
+            ).copyWith(color: LKColors.textHint, fontSize: 10.5),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -314,18 +246,6 @@ class MobileRoomCard extends StatelessWidget {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          if (room.title != null &&
-                              room.title!.trim().isNotEmpty &&
-                              room.title!.trim() != room.name)
-                            Text(
-                              room.name,
-                              style: UIUtils.bodySmall(context).copyWith(
-                                color: LKColors.textHint,
-                                fontSize: 11,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
                           SizedBox(height: UIUtils.sm),
                           Wrap(
                             spacing: UIUtils.sm,
@@ -435,7 +355,7 @@ class MobileRoomCard extends StatelessWidget {
             label,
             style: UIUtils.bodySmall(
               context,
-            ).copyWith(color: color, fontSize: 10, fontWeight: FontWeight.w700),
+            ).copyWith(color: color, fontSize: 10.5, fontWeight: FontWeight.w700),
           ),
         ],
       ),
@@ -463,7 +383,7 @@ class MobileRoomCard extends StatelessWidget {
   }
 }
 
-/// Carte d'une séance d'organisation dans l'onglet « Séances & Relecture ».
+/// Carte d'une session d'organisation dans l'onglet « Relecture ».
 class OrgSessionCard extends StatelessWidget {
   const OrgSessionCard({
     super.key,
@@ -540,6 +460,7 @@ class RoomsMessageState extends StatelessWidget {
     required this.message,
     required this.actionLabel,
     required this.onAction,
+    this.topWidget,
   });
 
   final IconData icon;
@@ -547,6 +468,7 @@ class RoomsMessageState extends StatelessWidget {
   final String message;
   final String actionLabel;
   final Future<void> Function() onAction;
+  final Widget? topWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -554,7 +476,11 @@ class RoomsMessageState extends StatelessWidget {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: UIUtils.paddingLG,
       children: [
-        const SizedBox(height: 48),
+        if (topWidget != null) ...[
+          topWidget!,
+          SizedBox(height: UIUtils.lg),
+        ] else
+          const SizedBox(height: 48),
         Container(
           padding: UIUtils.paddingXXL,
           decoration: BoxDecoration(

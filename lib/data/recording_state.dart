@@ -1,14 +1,18 @@
-/// État d'un enregistrement Egress pour une room.
+import 'dart:convert';
+import 'dart:typed_data';
+
+const String kRecordingRequestTopic = 'recording_request';
+const String kRecordingResponseTopic = 'recording_response';
+
+/// État d'un enregistrement vidéo individuel (Egress par participant) dans une room.
 ///
-/// Le serveur peut renvoyer les statuts LiveKit bruts (`EGRESS_STARTING`,
-/// `EGRESS_ACTIVE`, `EGRESS_ENDING`, `EGRESS_COMPLETE`, `EGRESS_FAILED`,
-/// `EGRESS_ABORTED`) ou les statuts normalisés stockés dans
-/// `mobile_recording.status` (`not_started`, `starting`, `recording`,
-/// `stopping`, `completed`, `failed`, `stopped`).
+/// Un enregistrement est considéré comme actif si son statut brut appartient à :
+/// `{"starting", "recording", "EGRESS_STARTING", "EGRESS_ACTIVE"}`.
 class RecordingState {
   const RecordingState({
     required this.roomName,
     required this.rawStatus,
+    this.participantIdentity,
     this.egressId,
     this.startedAt,
     this.endedAt,
@@ -17,8 +21,20 @@ class RecordingState {
     this.files = const [],
   });
 
+  factory RecordingState.notStarted({
+    required String roomName,
+    String? participantIdentity,
+  }) {
+    return RecordingState(
+      roomName: roomName,
+      rawStatus: _notStarted,
+      participantIdentity: participantIdentity,
+    );
+  }
+
   final String roomName;
   final String rawStatus;
+  final String? participantIdentity;
   final String? egressId;
   final DateTime? startedAt;
   final DateTime? endedAt;
@@ -26,10 +42,24 @@ class RecordingState {
   final String? error;
   final List<RecordingFile> files;
 
+  static const Set<String> activeRawStatuses = <String>{
+    'starting',
+    'recording',
+    'EGRESS_STARTING',
+    'EGRESS_ACTIVE',
+  };
+
   factory RecordingState.fromJson(Map<String, dynamic> json) {
+    final rawParticipant =
+        (json['participant_identity'] as String?) ??
+        (json['participant'] as String?);
     return RecordingState(
       roomName: (json['room_name'] as String?) ?? '',
-      rawStatus: (json['status'] as String?) ?? 'not_started',
+      rawStatus: (json['status'] as String?) ?? _notStarted,
+      participantIdentity:
+          (rawParticipant != null && rawParticipant.trim().isNotEmpty)
+          ? rawParticipant.trim()
+          : null,
       egressId: json['egress_id'] as String?,
       startedAt: _parseDate(json['started_at']),
       endedAt: _parseDate(json['ended_at']),
@@ -53,17 +83,17 @@ class RecordingState {
   String get status {
     switch (rawStatus) {
       case 'EGRESS_STARTING':
-        return 'starting';
+        return _starting;
       case 'EGRESS_ACTIVE':
-        return 'recording';
+        return _recording;
       case 'EGRESS_ENDING':
-        return 'stopping';
+        return _stopping;
       case 'EGRESS_COMPLETE':
-        return 'completed';
+        return _completed;
       case 'EGRESS_FAILED':
-        return 'failed';
+        return _failed;
       case 'EGRESS_ABORTED':
-        return 'stopped';
+        return _stopped;
       default:
         return rawStatus;
     }
@@ -85,16 +115,18 @@ class RecordingState {
 
   bool get isStopping => status == _stopping;
 
-  bool get isActive => isRecording;
+  /// Actif dès que `status ∈ {"starting", "recording", "EGRESS_STARTING", "EGRESS_ACTIVE"}`.
+  bool get isActive =>
+      activeRawStatuses.contains(rawStatus) || isStarting || isRecording;
 
-  bool get isPending => isStarting || isStopping;
+  bool get isPending => isStopping;
 
   bool get isTerminal =>
       status == _completed || status == _failed || status == _stopped;
 
-  bool get canStart => isNotStarted || isTerminal;
+  bool get canStart => !isActive && !isStopping;
 
-  bool get canStop => isRecording;
+  bool get canStop => isActive;
 
   String get label {
     switch (status) {
@@ -127,6 +159,99 @@ class RecordingState {
 
   static bool isPendingStatus(String rawStatus) =>
       RecordingState(roomName: '', rawStatus: rawStatus).isPending;
+}
+
+/// Demande d'enregistrement envoyée par le coach sur le topic `recording_request`.
+/// Format : `{"v":1,"type":"recording_request","id":"<id>","ts":<ms>}`.
+class RecordingRequestMessage {
+  const RecordingRequestMessage({
+    required this.id,
+    required this.senderIdentity,
+    this.v = 1,
+    this.ts,
+  });
+
+  final int v;
+  final String id;
+  final int? ts;
+  final String senderIdentity;
+
+  static RecordingRequestMessage? tryParseBytes(
+    List<int> bytes, {
+    required String senderIdentity,
+    String? topic,
+  }) {
+    try {
+      final decoded = utf8.decode(bytes);
+      return tryParseJson(
+        decoded,
+        senderIdentity: senderIdentity,
+        topic: topic,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static RecordingRequestMessage? tryParseJson(
+    String rawJson, {
+    required String senderIdentity,
+    String? topic,
+  }) {
+    final trimmedSender = senderIdentity.trim();
+    if (trimmedSender.isEmpty) return null;
+    if (topic != null &&
+        topic.isNotEmpty &&
+        topic != kRecordingRequestTopic) {
+      return null;
+    }
+
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      final type = map['type'] as String?;
+      if (type != null && type != kRecordingRequestTopic) {
+        return null;
+      }
+      if (topic != kRecordingRequestTopic && type != kRecordingRequestTopic) {
+        return null;
+      }
+      final id = (map['id'] as String?)?.trim() ?? '';
+      if (id.isEmpty) return null;
+
+      return RecordingRequestMessage(
+        v: _parseIntValue(map['v']) ?? 1,
+        id: id,
+        ts: _parseIntValue(map['ts']),
+        senderIdentity: trimmedSender,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Réponse du sportif envoyée au coach sur le topic `recording_response`.
+/// Format : `{"v":1,"request_id":"<id>","accepted":true|false}`.
+class RecordingResponseMessage {
+  const RecordingResponseMessage({
+    required this.requestId,
+    required this.accepted,
+    this.v = 1,
+  });
+
+  final int v;
+  final String requestId;
+  final bool accepted;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'v': v,
+    'request_id': requestId,
+    'accepted': accepted,
+  };
+
+  Uint8List toUtf8Bytes() => Uint8List.fromList(utf8.encode(jsonEncode(toJson())));
 }
 
 int? _parseIntValue(Object? value) {

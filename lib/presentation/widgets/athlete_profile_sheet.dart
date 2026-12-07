@@ -13,9 +13,16 @@ import '../utils/ui_utils.dart';
 
 /// Ouvre la feuille modale d'édition du [AthleteProfile] de l'utilisateur courant
 /// et retourne le profil mis à jour s'il a été sauvegardé.
+///
+/// Seules les informations personnelles (naissance, sexe, taille, poids) et le
+/// consentement santé sont modifiables : la FC max est toujours calculée
+/// automatiquement (220 − âge) et les zones cardiaques en découlent.
 Future<AthleteProfile?> showAthleteProfileSheet(
   BuildContext context, {
   AthleteProfile? initialProfile,
+  ApiService? apiService,
+  AccountController? accountController,
+  AuthService? authService,
 }) async {
   final current = initialProfile ?? await AthleteProfile.load();
   if (!context.mounted) return null;
@@ -24,15 +31,26 @@ Future<AthleteProfile?> showAthleteProfileSheet(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) => AthleteProfileSheet(initialProfile: current),
+    builder: (ctx) => AthleteProfileSheet(
+      initialProfile: current,
+      apiService: apiService,
+      accountController: accountController,
+      authService: authService,
+    ),
   );
 }
 
 class AthleteProfileSheet extends StatefulWidget {
   final AthleteProfile initialProfile;
+  final ApiService? apiService;
+  final AccountController? accountController;
+  final AuthService? authService;
 
   const AthleteProfileSheet({
     required this.initialProfile,
+    this.apiService,
+    this.accountController,
+    this.authService,
     super.key,
   });
 
@@ -42,20 +60,23 @@ class AthleteProfileSheet extends StatefulWidget {
 
 class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
   late String _sport;
+
+  /// Niveau conservé tel quel (non modifiable ici) : requis par le serveur.
   late String _level;
   late DateTime _birthDate;
   late bool _hasHeight;
   late int _heightCm;
   late bool _isMale;
   late double _weightKg;
-  late bool _useCustomMaxHr;
-  late int _customMaxHr;
-  late bool _hasHrRest;
-  late int _hrRest;
   late bool _healthConsent;
   bool _saving = false;
   bool _revoking = false;
   String? _error;
+
+  ApiService get _api => widget.apiService ?? ApiService.instance;
+  AccountController get _account =>
+      widget.accountController ?? AccountController.instance;
+  AuthService get _auth => widget.authService ?? AuthService.instance;
 
   @override
   void initState() {
@@ -73,18 +94,14 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
     _heightCm = (p.heightCm ?? 175).clamp(100, 230);
     _isMale = p.isMale;
     _weightKg = p.weightKg.clamp(25.0, 250.0);
-    _useCustomMaxHr = p.customMaxHeartRate != null;
-    _customMaxHr = p.customMaxHeartRate ?? p.theoreticalMaxHeartRate;
-    _hasHrRest = p.hrRest != null;
-    _hrRest = (p.hrRest ?? 55).clamp(25, 120);
     _healthConsent = p.healthConsentGranted;
   }
 
   int get _computedAge => computeAgeYears(_birthDate);
 
-  int get _effectiveMaxHr => _useCustomMaxHr
-      ? _customMaxHr
-      : (220 - _computedAge.clamp(10, 95)).clamp(120, 220);
+  /// FC max toujours calculée automatiquement (220 − âge).
+  int get _effectiveMaxHr =>
+      (220 - _computedAge.clamp(10, 95)).clamp(120, 220);
 
   String _formatDateFr(DateTime d) {
     final dd = d.day.toString().padLeft(2, '0');
@@ -114,9 +131,6 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
     setState(() {
       _birthDate = picked;
       _error = null;
-      if (!_useCustomMaxHr) {
-        _customMaxHr = (220 - _computedAge.clamp(10, 95)).clamp(120, 220);
-      }
     });
   }
 
@@ -127,13 +141,10 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
           : AthleteProfile.defaultWeightKg,
       ageYears: _computedAge.clamp(kMinAgeYears, 95),
       isMale: _isMale,
-      customMaxHeartRate:
-          includeHealthData && _useCustomMaxHr ? _customMaxHr : null,
       sport: _sport,
       level: _level,
       birthDate: _birthDate,
       heightCm: _hasHeight ? _heightCm : null,
-      hrRest: includeHealthData && _hasHrRest ? _hrRest : null,
       healthConsentGranted: includeHealthData,
       healthConsentAt: includeHealthData
           ? (widget.initialProfile.healthConsentAt ?? DateTime.now())
@@ -147,7 +158,6 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
     final weightToSend =
         _healthConsent ? double.parse(_weightKg.toStringAsFixed(1)) : null;
     final hrMaxToSend = _healthConsent ? _effectiveMaxHr : null;
-    final hrRestToSend = _healthConsent && _hasHrRest ? _hrRest : null;
 
     final validationError = AthleteProfile.validateForServer(
       sport: _sport,
@@ -156,7 +166,7 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
       heightCm: _hasHeight ? _heightCm : null,
       weightKg: weightToSend,
       hrMax: hrMaxToSend,
-      hrRest: hrRestToSend,
+      hrRest: null,
       healthConsentGranted: _healthConsent,
     );
 
@@ -171,28 +181,28 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
     });
 
     try {
-      if (AuthService.instance.isSignedIn) {
-        await ApiService.instance.updateAthleteProfile(
+      if (_auth.isSignedIn) {
+        await _api.updateAthleteProfile(
           sport: _sport,
           level: _level,
           birthDateIso: _formatDateIso(_birthDate),
           heightCm: _hasHeight ? _heightCm : null,
           weightKg: weightToSend,
           hrMax: hrMaxToSend,
-          hrRest: hrRestToSend,
+          hrRest: null,
           healthConsent: _healthConsent,
         );
-        await AccountController.instance.refresh(syncAthleteProfile: false);
+        await _account.refresh(syncAthleteProfile: false);
       }
 
       final profile = _buildProfile(includeHealthData: _healthConsent);
-      await profile.save();
+      await profile.save(null, _auth.uid);
       await HapticFeedback.lightImpact();
       if (!mounted) return;
       Navigator.of(context).pop(profile);
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.isForbidden && !AccountController.instance.isEmailVerified) {
+      if (e.isForbidden && !_account.isEmailVerified) {
         setState(() {
           _saving = false;
           _error =
@@ -220,7 +230,7 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
       builder: (ctx) => AlertDialog(
         title: const Text('Révoquer le consentement santé ?'),
         content: const Text(
-          'Vos données de poids et de fréquence cardiaque (FC max / FC repos) seront supprimées du serveur et les alertes reviendront aux seuils par défaut.',
+          'Vos données de poids et de fréquence cardiaque (FC max) seront supprimées du serveur et les alertes reviendront aux seuils par défaut.',
         ),
         actions: [
           TextButton(
@@ -243,12 +253,12 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
     });
 
     try {
-      if (AuthService.instance.isSignedIn) {
-        await ApiService.instance.revokeHealthConsent();
-        await AccountController.instance.refresh(syncAthleteProfile: false);
+      if (_auth.isSignedIn) {
+        await _api.revokeHealthConsent();
+        await _account.refresh(syncAthleteProfile: false);
       }
       final purged = _buildProfile(includeHealthData: false);
-      await purged.save();
+      await purged.save(null, _auth.uid);
       await HapticFeedback.lightImpact();
       if (!mounted) return;
       Navigator.of(context).pop(purged);
@@ -271,7 +281,7 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
   Widget build(BuildContext context) {
     final maxHr = _effectiveMaxHr;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final emailVerified = AccountController.instance.isEmailVerified;
+    final emailVerified = _account.isEmailVerified;
 
     return Container(
       margin: EdgeInsets.only(top: 48, bottom: bottomInset),
@@ -280,590 +290,486 @@ class _AthleteProfileSheetState extends State<AthleteProfileSheet> {
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         border: Border.all(color: LKColors.border, width: 0.6),
       ),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            UIUtils.xl,
-            UIUtils.md,
-            UIUtils.xl,
-            UIUtils.xl,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Poignée
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: LKColors.border,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              SizedBox(height: UIUtils.lg),
-
-              // En-tête
-              Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // En-tête fixe
+          Padding(
+            padding: EdgeInsets.fromLTRB(UIUtils.xl, UIUtils.md, UIUtils.md, 0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
                     decoration: BoxDecoration(
-                      color: LKColors.primary.withValues(alpha: 0.14),
-                      borderRadius: UIUtils.borderRadiusAllMD,
+                      color: LKColors.border,
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                    child: const Icon(
-                      Icons.monitor_heart_rounded,
-                      color: LKColors.primary,
-                      size: 22,
-                    ),
-                  ),
-                  SizedBox(width: UIUtils.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Profil sportif & santé',
-                          style: UIUtils.titleMedium(context),
-                        ),
-                        Text(
-                          AccountController.instance.displayName.isNotEmpty
-                              ? '${AccountController.instance.displayName} • Sync serveur & Engo'
-                              : 'Calories Engo & seuils cardiaques',
-                          style: UIUtils.bodySmall(
-                            context,
-                          ).copyWith(color: LKColors.textHint, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(
-                      Icons.close_rounded,
-                      color: LKColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: UIUtils.lg),
-
-              if (AuthService.instance.isSignedIn && !emailVerified) ...[
-                Container(
-                  padding: UIUtils.paddingMD,
-                  margin: EdgeInsets.only(bottom: UIUtils.md),
-                  decoration: BoxDecoration(
-                    color: LKColors.warning.withValues(alpha: 0.12),
-                    borderRadius: UIUtils.borderRadiusAllMD,
-                    border: Border.all(
-                      color: LKColors.warning.withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.mark_email_unread_rounded,
-                        color: LKColors.warning,
-                        size: 18,
-                      ),
-                      SizedBox(width: UIUtils.sm),
-                      Expanded(
-                        child: Text(
-                          'Vérifiez votre e-mail pour synchroniser le profil.',
-                          style: UIUtils.bodySmall(context),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          context.push('/verify-email');
-                        },
-                        child: const Text('Vérifier'),
-                      ),
-                    ],
                   ),
                 ),
-              ],
-
-              // Discipline & Niveau
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _sport,
-                      decoration: UIUtils.inputDecoration(labelText: 'Sport'),
-                      dropdownColor: LKColors.surfaceElevated,
-                      items: kSupportedSports
-                          .map(
-                            (s) => DropdownMenuItem(value: s, child: Text(s)),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _sport = v);
-                      },
-                    ),
-                  ),
-                  SizedBox(width: UIUtils.md),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _level,
-                      decoration: UIUtils.inputDecoration(labelText: 'Niveau'),
-                      dropdownColor: LKColors.surfaceElevated,
-                      items: kSupportedLevels
-                          .map(
-                            (l) => DropdownMenuItem(value: l, child: Text(l)),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _level = v);
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: UIUtils.md),
-
-              // Date de naissance (>= 15 ans)
-              InkWell(
-                onTap: _pickBirthDate,
-                borderRadius: UIUtils.borderRadiusAllMD,
-                child: Container(
-                  padding: UIUtils.paddingMD,
-                  decoration: BoxDecoration(
-                    color: LKColors.surface,
-                    borderRadius: UIUtils.borderRadiusAllMD,
-                    border: Border.all(color: LKColors.border, width: 0.6),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.cake_outlined,
-                        color: LKColors.primary,
-                        size: 20,
-                      ),
-                      SizedBox(width: UIUtils.md),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Date de naissance (15 ans minimum)',
-                              style: UIUtils.bodySmall(context),
-                            ),
-                            Text(
-                              '${_formatDateFr(_birthDate)} ($_computedAge ans)',
-                              style: UIUtils.bodyMedium(context).copyWith(
-                                color: LKColors.textPrimary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Icon(
-                        Icons.edit_calendar_rounded,
-                        color: LKColors.textSecondary,
-                        size: 18,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(height: UIUtils.md),
-
-              // Sexe physiologique (calcul calorique local)
-              Text(
-                'SEXE PHYSIOLOGIQUE (FORMULE CALORIQUE KEYTEL)',
-                style: UIUtils.bodySmall(context).copyWith(
-                  color: LKColors.textHint,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.0,
-                ),
-              ),
-              SizedBox(height: UIUtils.sm),
-              Row(
-                children: [
-                  Expanded(
-                    child: _GenderChoiceCard(
-                      label: 'Homme',
-                      icon: Icons.male_rounded,
-                      selected: _isMale,
-                      onTap: () => setState(() => _isMale = true),
-                    ),
-                  ),
-                  SizedBox(width: UIUtils.md),
-                  Expanded(
-                    child: _GenderChoiceCard(
-                      label: 'Femme',
-                      icon: Icons.female_rounded,
-                      selected: !_isMale,
-                      onTap: () => setState(() => _isMale = false),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: UIUtils.md),
-
-              // Taille optionnelle
-              Container(
-                padding: EdgeInsets.fromLTRB(
-                  UIUtils.md,
-                  UIUtils.xs,
-                  UIUtils.md,
-                  UIUtils.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: LKColors.surface,
-                  borderRadius: UIUtils.borderRadiusAllMD,
-                  border: Border.all(color: LKColors.border, width: 0.5),
-                ),
-                child: Column(
+                SizedBox(height: UIUtils.md),
+                Row(
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Taille (cm)',
-                          style: UIUtils.bodyMedium(
-                            context,
-                          ).copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        Row(
-                          children: [
-                            if (_hasHeight)
-                              Text(
-                                '$_heightCm cm',
-                                style: UIUtils.titleSmall(context).copyWith(
-                                  color: LKColors.primary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            SizedBox(width: UIUtils.sm),
-                            Switch.adaptive(
-                              value: _hasHeight,
-                              onChanged: (v) => setState(() => _hasHeight = v),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    if (_hasHeight)
-                      Slider(
-                        min: 100,
-                        max: 230,
-                        divisions: 130,
-                        value: _heightCm.clamp(100, 230).toDouble(),
-                        onChanged: (v) =>
-                            setState(() => _heightCm = v.round()),
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: LKColors.primary.withValues(alpha: 0.14),
+                        borderRadius: UIUtils.borderRadiusAllMD,
                       ),
+                      child: const Icon(
+                        Icons.monitor_heart_rounded,
+                        color: LKColors.primary,
+                        size: 22,
+                      ),
+                    ),
+                    SizedBox(width: UIUtils.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Profil sportif & santé',
+                            style: UIUtils.titleMedium(context),
+                          ),
+                          Text(
+                            _account.displayName.isNotEmpty
+                                ? _account.displayName
+                                : 'N/A',
+                            style: UIUtils.bodySmall(
+                              context,
+                            ).copyWith(color: LKColors.textHint),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: LKColors.textSecondary,
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              SizedBox(height: UIUtils.lg),
+              ],
+            ),
+          ),
 
-              // Consentement santé RGPD
-              Container(
-                padding: UIUtils.paddingMD,
-                decoration: BoxDecoration(
-                  color: (_healthConsent ? LKColors.success : LKColors.primary)
-                      .withValues(alpha: 0.08),
-                  borderRadius: UIUtils.borderRadiusAllMD,
-                  border: Border.all(
-                    color: (_healthConsent
-                            ? LKColors.success
-                            : LKColors.primary)
-                        .withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: CheckboxListTile(
-                    value: _healthConsent,
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: Text(
-                      'Consentement données de santé (RGPD)',
-                      style: UIUtils.bodyMedium(context).copyWith(
-                        color: LKColors.textPrimary,
-                        fontWeight: FontWeight.w700,
+          // Contenu scrollable
+          Flexible(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                UIUtils.xl,
+                UIUtils.md,
+                UIUtils.xl,
+                UIUtils.md,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_auth.isSignedIn && !emailVerified) ...[
+                    Container(
+                      padding: UIUtils.paddingMD,
+                      margin: EdgeInsets.only(bottom: UIUtils.md),
+                      decoration: BoxDecoration(
+                        color: LKColors.warning.withValues(alpha: 0.12),
+                        borderRadius: UIUtils.borderRadiusAllMD,
+                        border: Border.all(
+                          color: LKColors.warning.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.mark_email_unread_rounded,
+                            color: LKColors.warning,
+                            size: 18,
+                          ),
+                          SizedBox(width: UIUtils.sm),
+                          Expanded(
+                            child: Text(
+                              'Vérifiez votre e-mail pour synchroniser le profil.',
+                              style: UIUtils.bodySmall(context),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              context.push('/verify-email');
+                            },
+                            child: const Text('Vérifier'),
+                          ),
+                        ],
                       ),
                     ),
-                    subtitle: Text(
-                      'J\'accepte l\'enregistrement de mon poids et de mes seuils cardiaques pour personnaliser les alertes en temps réel.',
-                      style: UIUtils.bodySmall(context),
-                    ),
-                    onChanged: (v) => setState(() {
-                      _healthConsent = v ?? false;
-                      _error = null;
-                    }),
-                  ),
-                ),
-              ),
+                  ],
 
-              if (_healthConsent) ...[
-                SizedBox(height: UIUtils.md),
-                // Poids (kg)
-                _SliderMetricCard(
-                  title: 'Poids corporel',
-                  valueLabel: '${_weightKg.toStringAsFixed(1)} kg',
-                  min: 35.0,
-                  max: 140.0,
-                  divisions: 210,
-                  value: _weightKg.clamp(35.0, 140.0),
-                  onChanged: (v) => setState(() => _weightKg = v),
-                ),
-                SizedBox(height: UIUtils.md),
-
-                // Fréquence cardiaque max
-                Container(
-                  padding: UIUtils.paddingMD,
-                  decoration: BoxDecoration(
-                    color: LKColors.surface,
+                  // Date de naissance (>= 15 ans)
+                  InkWell(
+                    onTap: _pickBirthDate,
                     borderRadius: UIUtils.borderRadiusAllMD,
-                    border: Border.all(color: LKColors.border, width: 0.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                    child: Container(
+                      padding: UIUtils.paddingMD,
+                      decoration: BoxDecoration(
+                        color: LKColors.surface,
+                        borderRadius: UIUtils.borderRadiusAllMD,
+                        border: Border.all(color: LKColors.border, width: 0.6),
+                      ),
+                      child: Row(
                         children: [
+                          const Icon(
+                            Icons.cake_outlined,
+                            color: LKColors.primary,
+                            size: 20,
+                          ),
+                          SizedBox(width: UIUtils.md),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Fréquence cardiaque max (FC max)',
-                                  style: UIUtils.bodyMedium(context).copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                  'Date de naissance (15 ans minimum)',
+                                  style: UIUtils.bodySmall(context),
                                 ),
                                 Text(
-                                  _useCustomMaxHr
-                                      ? 'Valeur personnalisée'
-                                      : 'Calcul automatique (220 − âge)',
-                                  style: UIUtils.bodySmall(context).copyWith(
-                                    color: LKColors.textHint,
-                                    fontSize: 11,
+                                  '${_formatDateFr(_birthDate)} ($_computedAge ans)',
+                                  style: UIUtils.bodyMedium(context).copyWith(
+                                    color: LKColors.textPrimary,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          Text(
-                            '$maxHr bpm',
-                            style: UIUtils.titleSmall(context).copyWith(
-                              color: LKColors.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          SizedBox(width: UIUtils.sm),
-                          Switch.adaptive(
-                            value: _useCustomMaxHr,
-                            activeTrackColor: LKColors.primary,
-                            onChanged: (enabled) {
-                              setState(() {
-                                _useCustomMaxHr = enabled;
-                                if (enabled) {
-                                  _customMaxHr = (220 - _computedAge.clamp(10, 95))
-                                      .clamp(120, 220);
-                                }
-                              });
-                            },
+                          const Icon(
+                            Icons.edit_calendar_rounded,
+                            color: LKColors.textSecondary,
+                            size: 18,
                           ),
                         ],
                       ),
-                      if (_useCustomMaxHr)
-                        Slider(
-                          min: 120,
-                          max: 230,
-                          divisions: 110,
-                          value: _customMaxHr.clamp(120, 230).toDouble(),
-                          onChanged: (v) =>
-                              setState(() => _customMaxHr = v.round()),
+                    ),
+                  ),
+                  SizedBox(height: UIUtils.md),
+
+                  // Sexe physiologique (calcul calorique local)
+                  Text(
+                    'SEXE PHYSIOLOGIQUE (FORMULE CALORIQUE KEYTEL)',
+                    style: UIUtils.bodySmall(context).copyWith(
+                      color: LKColors.textHint,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  SizedBox(height: UIUtils.sm),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _GenderChoiceCard(
+                          label: 'Homme',
+                          icon: Icons.male_rounded,
+                          selected: _isMale,
+                          onTap: () => setState(() => _isMale = true),
                         ),
-                      SizedBox(height: UIUtils.xs),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: HeartRateZone.allZones.map((z) {
-                          final minBpm = (z.minPercent * maxHr).round();
-                          final maxBpm = (z.maxPercent * maxHr).round();
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
+                      ),
+                      SizedBox(width: UIUtils.md),
+                      Expanded(
+                        child: _GenderChoiceCard(
+                          label: 'Femme',
+                          icon: Icons.female_rounded,
+                          selected: !_isMale,
+                          onTap: () => setState(() => _isMale = false),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: UIUtils.md),
+
+                  // Taille optionnelle
+                  Container(
+                    padding: EdgeInsets.fromLTRB(
+                      UIUtils.md,
+                      UIUtils.xs,
+                      UIUtils.md,
+                      UIUtils.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: LKColors.surface,
+                      borderRadius: UIUtils.borderRadiusAllMD,
+                      border: Border.all(color: LKColors.border, width: 0.5),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Taille (cm)',
+                              style: UIUtils.bodyMedium(
+                                context,
+                              ).copyWith(fontWeight: FontWeight.w600),
                             ),
-                            decoration: BoxDecoration(
-                              color: z.color.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: z.color.withValues(alpha: 0.45),
-                                width: 0.6,
+                            Row(
+                              children: [
+                                if (_hasHeight)
+                                  Text(
+                                    '$_heightCm cm',
+                                    style: UIUtils.titleSmall(context).copyWith(
+                                      color: LKColors.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                SizedBox(width: UIUtils.sm),
+                                Switch.adaptive(
+                                  value: _hasHeight,
+                                  onChanged: (v) =>
+                                      setState(() => _hasHeight = v),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (_hasHeight)
+                          Slider(
+                            min: 100,
+                            max: 230,
+                            divisions: 130,
+                            value: _heightCm.clamp(100, 230).toDouble(),
+                            onChanged: (v) =>
+                                setState(() => _heightCm = v.round()),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(height: UIUtils.md),
+
+                  // Poids (kg)
+                  _SliderMetricCard(
+                    title: 'Poids corporel',
+                    valueLabel: '${_weightKg.toStringAsFixed(1)} kg',
+                    min: 35.0,
+                    max: 140.0,
+                    divisions: 210,
+                    value: _weightKg.clamp(35.0, 140.0),
+                    onChanged: (v) => setState(() => _weightKg = v),
+                  ),
+                  SizedBox(height: UIUtils.md),
+
+                  // FC max & zones : calcul automatique, lecture seule
+                  Container(
+                    padding: UIUtils.paddingMD,
+                    decoration: BoxDecoration(
+                      color: LKColors.surface,
+                      borderRadius: UIUtils.borderRadiusAllMD,
+                      border: Border.all(color: LKColors.border, width: 0.5),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Fréquence cardiaque max (FC max)',
+                                    style: UIUtils.bodyMedium(context).copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Calcul automatique (220 − âge)',
+                                    style: UIUtils.bodySmall(context).copyWith(
+                                      color: LKColors.textHint,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            child: Text(
-                              '${z.code} $minBpm–$maxBpm',
-                              style: TextStyle(
-                                color: z.color,
-                                fontSize: 10,
+                            Text(
+                              '$maxHr bpm',
+                              style: UIUtils.titleSmall(context).copyWith(
+                                color: LKColors.primary,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                  ),
-                ),
-                SizedBox(height: UIUtils.md),
-
-                // FC de repos
-                Container(
-                  padding: EdgeInsets.fromLTRB(
-                    UIUtils.md,
-                    UIUtils.xs,
-                    UIUtils.md,
-                    UIUtils.xs,
-                  ),
-                  decoration: BoxDecoration(
-                    color: LKColors.surface,
-                    borderRadius: UIUtils.borderRadiusAllMD,
-                    border: Border.all(color: LKColors.border, width: 0.5),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'FC de repos (optionnelle)',
-                            style: UIUtils.bodyMedium(
-                              context,
-                            ).copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          Row(
-                            children: [
-                              if (_hasHrRest)
-                                Text(
-                                  '$_hrRest bpm',
-                                  style: UIUtils.titleSmall(context).copyWith(
-                                    color: LKColors.primary,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              SizedBox(width: UIUtils.sm),
-                              Switch.adaptive(
-                                value: _hasHrRest,
-                                onChanged: (v) =>
-                                    setState(() => _hasHrRest = v),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      if (_hasHrRest)
-                        Slider(
-                          min: 25,
-                          max: 120,
-                          divisions: 95,
-                          value: _hrRest.clamp(25, 120).toDouble(),
-                          onChanged: (v) =>
-                              setState(() => _hrRest = v.round()),
+                          ],
                         ),
-                    ],
-                  ),
-                ),
-              ],
-
-              if (_error != null) ...[
-                SizedBox(height: UIUtils.md),
-                Container(
-                  padding: UIUtils.paddingMD,
-                  decoration: BoxDecoration(
-                    color: LKColors.danger.withValues(alpha: 0.12),
-                    borderRadius: UIUtils.borderRadiusAllMD,
-                    border: Border.all(
-                      color: LKColors.danger.withValues(alpha: 0.4),
+                        SizedBox(height: UIUtils.sm),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: HeartRateZone.allZones.map((z) {
+                            final minBpm = (z.minPercent * maxHr).round();
+                            final maxBpm = (z.maxPercent * maxHr).round();
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: z.color.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: z.color.withValues(alpha: 0.45),
+                                  width: 0.6,
+                                ),
+                              ),
+                              child: Text(
+                                '${z.code} $minBpm–$maxBpm',
+                                style: TextStyle(
+                                  color: z.color,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Text(
-                    _error!,
-                    style: UIUtils.bodySmall(
-                      context,
-                    ).copyWith(color: LKColors.danger),
-                  ),
-                ),
-              ],
-              SizedBox(height: UIUtils.xl),
+                  SizedBox(height: UIUtils.lg),
 
-              // Bouton Enregistrer
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: (_saving || _revoking) ? null : _save,
-                  icon: _saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.check_rounded, size: 18),
-                  label: Text(
-                    _saving ? 'Enregistrement…' : 'Enregistrer mon profil',
-                    style: UIUtils.labelLarge(
-                      context,
-                    ).copyWith(color: Colors.white),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: LKColors.primary,
-                    foregroundColor: Colors.white,
-                    padding: UIUtils.paddingVerticalMD,
-                    shape: RoundedRectangleBorder(
+                  // Consentement santé RGPD (dernier élément avant validation)
+                  Container(
+                    padding: UIUtils.paddingMD,
+                    decoration: BoxDecoration(
+                      color: (_healthConsent
+                              ? LKColors.success
+                              : LKColors.primary)
+                          .withValues(alpha: 0.08),
                       borderRadius: UIUtils.borderRadiusAllMD,
+                      border: Border.all(
+                        color: (_healthConsent
+                                ? LKColors.success
+                                : LKColors.primary)
+                            .withValues(alpha: 0.35),
+                      ),
                     ),
-                  ),
-                ),
-              ),
-
-              if (widget.initialProfile.healthConsentGranted) ...[
-                SizedBox(height: UIUtils.sm),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: (_saving || _revoking) ? null : _revokeConsent,
-                    icon: const Icon(
-                      Icons.privacy_tip_outlined,
-                      size: 18,
-                      color: LKColors.danger,
-                    ),
-                    label: Text(
-                      _revoking
-                          ? 'Révocation…'
-                          : 'Retirer mon consentement santé',
-                      style: UIUtils.labelMedium(
-                        context,
-                      ).copyWith(color: LKColors.danger),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(
-                        color: LKColors.danger.withValues(alpha: 0.5),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: CheckboxListTile(
+                        value: _healthConsent,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: Text(
+                          'Consentement données de santé (RGPD)',
+                          style: UIUtils.bodyMedium(context).copyWith(
+                            color: LKColors.textPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'J\'accepte l\'enregistrement de mon poids et de ma FC max pour personnaliser les alertes en temps réel.',
+                          style: UIUtils.bodySmall(context),
+                        ),
+                        onChanged: (v) => setState(() {
+                          _healthConsent = v ?? false;
+                          _error = null;
+                        }),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ],
+
+                  if (_error != null) ...[
+                    SizedBox(height: UIUtils.md),
+                    Container(
+                      padding: UIUtils.paddingMD,
+                      decoration: BoxDecoration(
+                        color: LKColors.danger.withValues(alpha: 0.12),
+                        borderRadius: UIUtils.borderRadiusAllMD,
+                        border: Border.all(
+                          color: LKColors.danger.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Text(
+                        _error!,
+                        style: UIUtils.bodySmall(
+                          context,
+                        ).copyWith(color: LKColors.danger),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
+
+          // Pied de page fixe : boutons toujours visibles
+          Container(
+            padding: EdgeInsets.fromLTRB(
+              UIUtils.xl,
+              UIUtils.sm,
+              UIUtils.xl,
+              UIUtils.sm,
+            ),
+            decoration: const BoxDecoration(
+              border: Border(
+                top: BorderSide(color: LKColors.border, width: 0.6),
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton.icon(
+                    onPressed: (_saving || _revoking) ? null : _save,
+                    icon: _saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.check_rounded, size: 18),
+                    label: Text(
+                      _saving ? 'Enregistrement…' : 'Enregistrer mon profil',
+                      style: UIUtils.labelLarge(
+                        context,
+                      ).copyWith(color: Colors.white),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: LKColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: UIUtils.paddingVerticalMD,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: UIUtils.borderRadiusAllMD,
+                      ),
+                    ),
+                  ),
+                  if (widget.initialProfile.healthConsentGranted)
+                    TextButton.icon(
+                      onPressed: (_saving || _revoking) ? null : _revokeConsent,
+                      icon: const Icon(
+                        Icons.privacy_tip_outlined,
+                        size: 18,
+                        color: LKColors.danger,
+                      ),
+                      label: Text(
+                        _revoking
+                            ? 'Révocation…'
+                            : 'Retirer mon consentement santé',
+                        style: UIUtils.labelMedium(
+                          context,
+                        ).copyWith(color: LKColors.danger),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

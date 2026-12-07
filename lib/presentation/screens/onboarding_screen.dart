@@ -30,7 +30,8 @@ class OnboardingScreen extends StatefulWidget {
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends State<OnboardingScreen>
+    with WidgetsBindingObserver {
   final _formKey = GlobalKey<FormState>();
   final _orgNameCtrl = TextEditingController();
   final _cityCtrl = TextEditingController();
@@ -44,13 +45,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _ageConfirmed = false;
   bool _submitting = false;
   String? _error;
-  List<InAppInvitation> _pendingInvitations = const [];
   List<MyJoinRequest> _pendingJoinRequests = const [];
   List<SportMeta> _sportsCatalog = const [];
 
   ApiService get _api => widget.apiService ?? ApiService.instance;
   AccountController get _account =>
       widget.accountController ?? AccountController.instance;
+  List<InAppInvitation> get _pendingInvitations => _account.pendingInvitations;
 
   bool get _hasUnsavedChanges =>
       _orgNameCtrl.text.trim().isNotEmpty ||
@@ -60,6 +61,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _account.addListener(_onAccountChanged);
     final user = _account.me?.user;
     if (user != null) {
       _firstNameCtrl.text = user.firstName ?? '';
@@ -71,14 +74,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     unawaited(_loadSportsCatalog());
   }
 
-  Future<void> _loadPendingInvitations() async {
-    try {
-      final list = await _api.fetchMyInvitations();
-      if (!mounted) return;
-      setState(() => _pendingInvitations = list);
-    } catch (_) {
-      // Silencieux : l'utilisateur peut toujours explorer l'annuaire ou créer son espace.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(_loadPendingInvitations());
     }
+  }
+
+  void _onAccountChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPendingInvitations() async {
+    await _account.refreshInvitations();
   }
 
   Future<void> _loadPendingJoinRequests() async {
@@ -126,6 +134,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _account.removeListener(_onAccountChanged);
     _orgNameCtrl.dispose();
     _cityCtrl.dispose();
     _firstNameCtrl.dispose();
@@ -276,6 +286,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (_pendingInvitations.isNotEmpty) ...[
+                      PendingInvitationsCard(
+                        invitations: _pendingInvitations,
+                        apiService: _api,
+                        accountController: _account,
+                        onInvitationHandled: ({
+                          required bool accepted,
+                          required InAppInvitation invitation,
+                        }) async {
+                          if (!mounted) return;
+                          if (accepted) {
+                            final router = GoRouter.maybeOf(context);
+                            if (router != null) {
+                              context.go('/rooms');
+                            }
+                          }
+                        },
+                      ),
+                      SizedBox(height: UIUtils.lg),
+                    ],
+
                     if (!emailVerified) ...[
                       Container(
                         padding: UIUtils.paddingLG,
@@ -311,24 +342,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             ),
                           ],
                         ),
-                      ),
-                      SizedBox(height: UIUtils.lg),
-                    ],
-
-                    if (_pendingInvitations.isNotEmpty) ...[
-                      PendingInvitationsCard(
-                        invitations: _pendingInvitations,
-                        onInvitationHandled: ({
-                          required bool accepted,
-                          required InAppInvitation invitation,
-                        }) async {
-                          if (!mounted) return;
-                          setState(() {
-                            _pendingInvitations = _pendingInvitations
-                                .where((i) => i.id != invitation.id)
-                                .toList();
-                          });
-                        },
                       ),
                       SizedBox(height: UIUtils.lg),
                     ],

@@ -96,7 +96,7 @@ class _SessionReplayScreenState extends State<SessionReplayScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = 'Impossible de charger les données de cette séance.';
+        _error = 'Impossible de charger les données de cette session.';
         _loading = false;
       });
     }
@@ -428,7 +428,7 @@ class _SessionReplayScreenState extends State<SessionReplayScreen> {
             ),
             SizedBox(height: UIUtils.sm),
             Text(
-              'Aucun enregistrement MP4 finalisé pour cette séance.',
+              'Aucun enregistrement MP4 finalisé pour cette session.',
               style: UIUtils.bodySmall(context),
             ),
           ],
@@ -604,7 +604,7 @@ class _SessionReplayScreenState extends State<SessionReplayScreen> {
     if (_markers.isEmpty) {
       return Center(
         child: Text(
-          'Aucun marqueur enregistré sur cette séance.',
+          'Aucun marqueur enregistré sur cette session.',
           style: UIUtils.bodySmall(context),
         ),
       );
@@ -650,7 +650,7 @@ class _SessionReplayScreenState extends State<SessionReplayScreen> {
     if (_alerts.isEmpty) {
       return Center(
         child: Text(
-          'Aucune alerte physiologique sur cette séance.',
+          'Aucune alerte physiologique sur cette session.',
           style: UIUtils.bodySmall(context),
         ),
       );

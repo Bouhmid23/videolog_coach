@@ -6,22 +6,24 @@ import '../data/recording_state.dart';
 import 'api_service.dart';
 import 'auth_service.dart';
 
-/// Pilote l'enregistrement Egress d'une room et rafraîchit son état.
-///
-/// Le serveur impose une durée maximale (180 s par défaut) : on continue donc
-/// à interroger `GET /mobile/rooms/{room}/recording` pendant tout
-/// l'enregistrement pour refléter l'arrêt automatique.
+/// Pilote l'enregistrement vidéo individuel d'un participant dans une room
+/// et interroge `GET /mobile/rooms/{room}/recordings` toutes les 5 s tant que
+/// le contrôleur est actif dans la salle.
 class RecordingController extends ChangeNotifier {
   RecordingController({
     required this.roomName,
-    required this.canControl,
-    this.pollInterval = const Duration(seconds: 4),
+    String participantIdentity = '',
+    this.canControl = true,
+    this.pollInterval = const Duration(seconds: 5),
+    this.autoPoll = true,
     ApiService? apiService,
     AuthService? authService,
-  }) : _apiService = apiService, // ignore: prefer_initializing_formals
+  }) : _participantIdentity = participantIdentity.trim(),
+       _apiService = apiService, // ignore: prefer_initializing_formals
        _authService = authService { // ignore: prefer_initializing_formals
     debugPrint(
-      '[Recording] contrôleur créé room=$roomName canControl=$canControl '
+      '[Recording] contrôleur créé room=$roomName '
+      'participant=$_participantIdentity canControl=$canControl '
       'poll=${pollInterval.inSeconds}s',
     );
   }
@@ -29,21 +31,44 @@ class RecordingController extends ChangeNotifier {
   final String roomName;
   final bool canControl;
   final Duration pollInterval;
+  final bool autoPoll;
   final ApiService? _apiService;
   final AuthService? _authService;
+
+  String _participantIdentity;
+
+  String get participantIdentity => _participantIdentity;
+
+  void updateParticipantIdentity(String identity) {
+    final trimmed = identity.trim();
+    if (trimmed.isEmpty || trimmed == _participantIdentity) return;
+    _participantIdentity = trimmed;
+    debugPrint(
+      '[Recording] identité participant mise à jour room=$roomName '
+      'participant=$_participantIdentity',
+    );
+    _notify();
+  }
 
   ApiService get _api => _apiService ?? ApiService.instance;
   AuthService get _auth => _authService ?? AuthService.instance;
 
-  static const Duration pendingConfirmationTimeout = Duration(seconds: 45);
+  RecordingState? _state;
 
-  RecordingState? state;
+  RecordingState? get state => _state;
+
+  set state(RecordingState? next) {
+    _state = next;
+    _syncActiveTimestamp(next);
+    if (!loading && !_pollInFlight) {
+      _notify();
+    }
+  }
+
   bool loading = false;
   String? error;
   String? operation;
-  bool pendingTimedOut = false;
-  String layout = 'grid';
-  DateTime? _pendingSince;
+  DateTime? _activeSince;
   DateTime? lastStatusCheckAt;
   bool? lastStatusCheckSucceeded;
   String? lastStatusCheckMessage;
@@ -52,79 +77,74 @@ class RecordingController extends ChangeNotifier {
   int failedStatusChecks = 0;
 
   Timer? _pollTimer;
-  Timer? _pendingTimeoutTimer;
-  String? _trackedPendingStatus;
-  bool _requestInFlight = false;
+  bool _pollInFlight = false;
+  int _actionEpoch = 0;
   bool _disposed = false;
+
+  bool get hasParticipantIdentity => _participantIdentity.isNotEmpty;
 
   bool get canStart =>
       canControl &&
+      hasParticipantIdentity &&
       !loading &&
-      !_requestInFlight &&
-      (state == null ? false : state!.canStart);
+      (_state == null ? true : _state!.canStart);
 
   bool get canStop =>
-      canControl && !loading && !_requestInFlight && (state?.canStop ?? false);
+      canControl &&
+      hasParticipantIdentity &&
+      !loading &&
+      (_state?.canStop ?? false);
 
-  bool get isPending => state?.isPending ?? false;
+  bool get isPending => _state?.isPending ?? false;
 
-  bool get isRecording => state?.isActive ?? false;
+  /// Vrai tant que l'enregistrement du participant est actif
+  /// (`starting`, `recording`, `EGRESS_STARTING`, `EGRESS_ACTIVE`).
+  bool get isRecording => _state?.isActive ?? false;
+
+  /// Horodatage de début de l'enregistrement actif (serveur ou détection locale).
+  DateTime? get activeStartedAt =>
+      isRecording ? (_state?.startedAt ?? _activeSince) : null;
+
+  /// Durée écoulée de l'enregistrement actif.
+  Duration get activeDuration {
+    final started = activeStartedAt;
+    if (started == null) return Duration.zero;
+    final diff = DateTime.now().difference(started);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  static String formatDuration(Duration duration) {
+    final safe = duration.isNegative ? Duration.zero : duration;
+    final hours = safe.inHours;
+    final minutes = safe.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (hours > 0) {
+      final hh = hours.toString().padLeft(2, '0');
+      return '$hh:$minutes:$seconds';
+    }
+    return '$minutes:$seconds';
+  }
 
   String get operationLabel => switch (operation) {
-    'start' => 'Envoi du démarrage...',
-    'stop' => "Envoi de l'arrêt...",
-    _ => 'Actualisation...',
+    'start' => 'Démarrage…',
+    'stop' => 'Arrêt…',
+    _ => 'Actualisation…',
   };
 
-  String get pendingLabel {
-    if (pendingTimedOut) return 'À vérifier';
-    return state?.isStarting == true ? 'Préparation...' : 'Finalisation...';
-  }
+  String get pendingLabel => 'Arrêt…';
 
-  String? get pendingDiagnosticMessage {
-    if (!pendingTimedOut) return null;
-    final elapsed = _pendingSince == null
-        ? pendingConfirmationTimeout.inSeconds
-        : DateTime.now().difference(_pendingSince!).inSeconds;
-    final checkTime = lastStatusCheckAt?.toLocal().toIso8601String();
-    final checkedAfterPending =
-        lastStatusCheckAt != null &&
-        (_pendingSince == null || !lastStatusCheckAt!.isBefore(_pendingSince!));
-    if (checkedAfterPending && lastStatusCheckSucceeded == true) {
-      return 'Attente: ${elapsed}s. Derniere verification reussie'
-          '${checkTime == null ? '' : ' ($checkTime)'}: statut '
-          '${lastStatusCheckStatus ?? state?.rawStatus ?? 'inconnu'}. '
-          'Egress: ${state?.egressId ?? 'non fourni'}. '
-          'Le mobile communique avec l\'API. Le statut reste en attente '
-          'cote service d\'enregistrement (backend/LiveKit). '
-          'Controles: $successfulStatusChecks reussis, '
-          '$failedStatusChecks en echec.';
-    }
-    if (checkedAfterPending && lastStatusCheckSucceeded == false) {
-      return 'Attente: ${elapsed}s. Derniere verification echouee'
-          '${checkTime == null ? '' : ' ($checkTime)'}: '
-          '${lastStatusCheckMessage ?? 'aucun statut recu'}. '
-          'Le mobile n\'a pas obtenu de statut fiable; verifiez le reseau, '
-          'la session et la reponse API. Controles: '
-          '$successfulStatusChecks reussis, $failedStatusChecks en echec.';
-    }
-    return 'Attente: ${elapsed}s. Aucune verification de statut n\'a abouti.';
-  }
-
-  /// Raison lisible quand [canStart] est faux, utile pour l'UI et les logs.
+  /// Raison lisible quand [canStart] est faux.
   String? get startBlockReason {
     if (!canControl) {
-      return 'Votre compte ne peut pas piloter l\'enregistrement de cette session.';
+      return 'Seule la personne filmée peut démarrer son enregistrement.';
     }
-    if (_requestInFlight && !loading) {
-      return 'Vérification de l\'état en cours. Réessayez dans un instant.';
+    if (!hasParticipantIdentity) {
+      return 'Identité LiveKit indisponible. Patientez un instant.';
     }
     if (loading) return 'Une opération d\'enregistrement est déjà en cours.';
-    if (state == null) {
-      return 'L\'état de l\'enregistrement est indisponible. Réessayez.';
-    }
-    if (!state!.canStart) {
-      return 'L\'enregistrement ne peut pas démarrer (${state!.label}).';
+    if (_state != null && !_state!.canStart) {
+      if (_state!.isActive) return 'Enregistrement déjà en cours';
+      return 'L\'enregistrement ne peut pas démarrer (${_state!.label}).';
     }
     return null;
   }
@@ -132,65 +152,72 @@ class RecordingController extends ChangeNotifier {
   /// Raison lisible quand [canStop] est faux.
   String? get stopBlockReason {
     if (!canControl) {
-      return 'Votre compte ne peut pas piloter l\'enregistrement de cette session.';
+      return 'Vous n\'êtes pas autorisé à contrôler cet enregistrement.';
     }
-    if (_requestInFlight && !loading) {
-      return 'Vérification de l\'état en cours. Réessayez dans un instant.';
+    if (!hasParticipantIdentity) {
+      return 'Identité LiveKit indisponible.';
     }
     if (loading) return 'Une opération d\'enregistrement est déjà en cours.';
-    if (state == null) {
-      return 'L\'état de l\'enregistrement est indisponible. Réessayez.';
-    }
-    if (!state!.canStop) {
-      return 'Aucun enregistrement actif à arrêter (${state!.label}).';
+    if (_state == null || !_state!.canStop) {
+      return 'Aucun enregistrement en cours';
     }
     return null;
   }
 
-  Future<void> load({bool silent = false}) async {
-    if (_disposed || _requestInFlight) {
-      debugPrint(
-        '[Recording] load ignoré room=$roomName '
-        'disposed=$_disposed inFlight=$_requestInFlight',
-      );
+  void startPolling() {
+    if (_disposed || !autoPoll) return;
+    _pollTimer ??= Timer.periodic(
+      pollInterval,
+      (_) => unawaited(load(silent: true)),
+    );
+  }
+
+  void stopPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  Future<void> load({
+    bool silent = false,
+    bool clearErrorOnSuccess = true,
+  }) async {
+    if (_disposed || _pollInFlight || loading) {
       return;
     }
-    _requestInFlight = true;
+    _pollInFlight = true;
+    final epochAtStart = _actionEpoch;
     if (!silent) {
       loading = true;
       error = null;
-      if (pendingTimedOut && state?.isPending == true) {
-        pendingTimedOut = false;
-        _pendingSince = DateTime.now();
-        successfulStatusChecks = 0;
-        failedStatusChecks = 0;
-        _pendingTimeoutTimer?.cancel();
-        _pendingTimeoutTimer = Timer(
-          pendingConfirmationTimeout,
-          _onPendingConfirmationTimeout,
-        );
-      }
       _notify();
     }
     debugPrint(
-      '[Recording] load room=$roomName canControl=$canControl silent=$silent',
+      '[Recording] load room=$roomName participant=$_participantIdentity '
+      'silent=$silent',
     );
 
     try {
-      final next = await _api.fetchRecording(roomName);
+      final recordings = await _api.fetchRecordings(roomName);
+      if (_disposed || epochAtStart != _actionEpoch) return;
+
+      final next = _selectOwnRecording(recordings);
       state = next;
       lastStatusCheckAt = DateTime.now();
       lastStatusCheckSucceeded = true;
       lastStatusCheckStatus = next.rawStatus;
-      lastStatusCheckMessage = 'Reponse API recue';
+      lastStatusCheckMessage = 'Réponse API reçue';
       successfulStatusChecks++;
-      if (!pendingTimedOut) error = null;
+      if (clearErrorOnSuccess) error = null;
       debugPrint(
         '[Recording] load OK room=$roomName status=${next.rawStatus} '
-        'normalized=${next.status} egress=${next.egressId}',
+        'normalized=${next.status} active=${next.isActive} '
+        'participant=${next.participantIdentity}',
       );
     } on ApiException catch (exception, stack) {
-      error = _errorMessage(exception);
+      if (_disposed || epochAtStart != _actionEpoch) return;
+      if (!silent) {
+        error = _errorMessage(exception, operation: 'load');
+      }
       lastStatusCheckAt = DateTime.now();
       lastStatusCheckSucceeded = false;
       failedStatusChecks++;
@@ -206,7 +233,10 @@ class RecordingController extends ChangeNotifier {
         await _auth.signOut();
       }
     } catch (err, stack) {
-      error = 'Impossible de récupérer l\'état de l\'enregistrement.';
+      if (_disposed || epochAtStart != _actionEpoch) return;
+      if (!silent) {
+        error = 'Impossible de récupérer l\'état de l\'enregistrement.';
+      }
       lastStatusCheckAt = DateTime.now();
       lastStatusCheckSucceeded = false;
       failedStatusChecks++;
@@ -214,74 +244,138 @@ class RecordingController extends ChangeNotifier {
       debugPrint('[Recording] load FAILED room=$roomName error=$err');
       debugPrintStack(stackTrace: stack);
     } finally {
-      _requestInFlight = false;
+      _pollInFlight = false;
       if (!silent) loading = false;
-      _syncPolling();
+      startPolling();
       _notify();
     }
   }
 
-  Future<bool> start() => startWithLayout(layout);
+  RecordingState _selectOwnRecording(List<RecordingState> recordings) {
+    final matching = _participantIdentity.isEmpty
+        ? recordings
+        : recordings
+              .where(
+                (r) =>
+                    r.participantIdentity == null ||
+                    r.participantIdentity!.isEmpty ||
+                    r.participantIdentity == _participantIdentity,
+              )
+              .toList();
 
-  Future<bool> startWithLayout(String selectedLayout) async {
-    if (!canStart) {
-      debugPrint(
-        '[Recording] start BLOQUÉ room=$roomName layout=$selectedLayout '
-        'canControl=$canControl loading=$loading '
-        'status=${state?.rawStatus} reason=${startBlockReason ?? 'inconnue'}',
-      );
-      return false;
+    for (var i = matching.length - 1; i >= 0; i--) {
+      if (matching[i].isActive) return matching[i];
     }
-    layout = selectedLayout;
-    debugPrint('[Recording] start room=$roomName layout=$selectedLayout');
-    return _run(
-      'start',
-      () => _api.requestStartRecording(roomName, layout: selectedLayout),
+    for (var i = matching.length - 1; i >= 0; i--) {
+      if (matching[i].isStopping) return matching[i];
+    }
+    if (matching.isNotEmpty) {
+      return matching.last;
+    }
+    return RecordingState.notStarted(
+      roomName: roomName,
+      participantIdentity: _participantIdentity.isEmpty
+          ? null
+          : _participantIdentity,
     );
   }
 
-  Future<bool> stop() async {
-    if (!canStop) {
+  Future<bool> start() async {
+    if (!canStart) {
+      final reason = startBlockReason;
+      if (reason != null) {
+        error = reason;
+        _notify();
+      }
       debugPrint(
-        '[Recording] stop BLOQUÉ room=$roomName '
-        'canControl=$canControl loading=$loading '
-        'status=${state?.rawStatus} reason=${stopBlockReason ?? 'inconnue'}',
+        '[Recording] start BLOQUÉ room=$roomName '
+        'participant=$_participantIdentity canControl=$canControl '
+        'loading=$loading status=${_state?.rawStatus} '
+        'reason=${reason ?? 'inconnue'}',
       );
       return false;
     }
-    debugPrint('[Recording] stop room=$roomName');
-    return _run('stop', () => _api.requestStopRecording(roomName));
+    final targetParticipant = _participantIdentity;
+    debugPrint(
+      '[Recording] start room=$roomName participant=$targetParticipant',
+    );
+    return _run(
+      'start',
+      () => _api.requestStartRecording(
+        roomName,
+        participant: targetParticipant,
+      ),
+    );
+  }
+
+  Future<bool> stop({String? participant}) async {
+    final targetParticipant = (participant ?? _participantIdentity).trim();
+    if (targetParticipant.isEmpty || loading || !canControl) {
+      final reason = stopBlockReason;
+      if (reason != null) {
+        error = reason;
+        _notify();
+      }
+      debugPrint(
+        '[Recording] stop BLOQUÉ room=$roomName '
+        'participant=$targetParticipant canControl=$canControl '
+        'loading=$loading status=${_state?.rawStatus} '
+        'reason=${reason ?? 'inconnue'}',
+      );
+      return false;
+    }
+    if (participant == null && !canStop) {
+      final reason = stopBlockReason;
+      if (reason != null) {
+        error = reason;
+        _notify();
+      }
+      debugPrint(
+        '[Recording] stop BLOQUÉ room=$roomName '
+        'participant=$targetParticipant status=${_state?.rawStatus} '
+        'reason=${reason ?? 'inconnue'}',
+      );
+      return false;
+    }
+    debugPrint(
+      '[Recording] stop room=$roomName participant=$targetParticipant',
+    );
+    return _run(
+      'stop',
+      () => _api.requestStopRecording(roomName, participant: targetParticipant),
+    );
   }
 
   Future<bool> _run(
-    String operation,
+    String op,
     Future<RecordingState> Function() action,
   ) async {
-    _requestInFlight = true;
+    _actionEpoch++;
     loading = true;
-    this.operation = operation;
+    operation = op;
     error = null;
     _notify();
 
     var success = false;
     var refreshAfterError = false;
+    String? preservedError;
     try {
       final result = await action();
       state = result;
       success = true;
       debugPrint(
-        '[Recording] $operation OK room=$roomName '
+        '[Recording] $op OK room=$roomName '
+        'participant=${result.participantIdentity} '
         'status=${result.rawStatus} normalized=${result.status} '
-        'egress=${result.egressId} error=${result.error}',
+        'egress=${result.egressId}',
       );
     } on ApiException catch (exception, stack) {
-      error = _errorMessage(exception);
-      // A timeout can happen after the server received the command. Refresh
-      // to reconcile the UI before reporting the final result.
+      preservedError = _errorMessage(exception, operation: op);
+      error = preservedError;
       refreshAfterError = exception.isConflict || exception.statusCode == 0;
       debugPrint(
-        '[Recording] $operation FAILED room=$roomName '
-        'HTTP=${exception.statusCode} message=${exception.message} '
+        '[Recording] $op FAILED room=$roomName '
+        'HTTP=${exception.statusCode} message=$preservedError '
         'detail=${exception.detail}',
       );
       debugPrintStack(stackTrace: stack);
@@ -289,76 +383,64 @@ class RecordingController extends ChangeNotifier {
         await _auth.signOut();
       }
     } catch (err, stack) {
-      error = 'Opération d\'enregistrement impossible.';
-      debugPrint('[Recording] $operation FAILED room=$roomName error=$err');
+      preservedError = 'Opération d\'enregistrement impossible.';
+      error = preservedError;
+      debugPrint('[Recording] $op FAILED room=$roomName error=$err');
       debugPrintStack(stackTrace: stack);
     } finally {
-      _requestInFlight = false;
       loading = false;
-      this.operation = null;
-      _syncPolling();
+      operation = null;
+      startPolling();
       _notify();
     }
 
     if (refreshAfterError && !_disposed) {
-      await load(silent: true);
+      await load(silent: true, clearErrorOnSuccess: false);
+      if (preservedError != null && !_disposed) {
+        error = preservedError;
+        _notify();
+      }
     }
     return success;
   }
 
-  String _errorMessage(ApiException exception) {
-    if (exception.isForbidden) {
-      return 'Votre compte ne peut pas piloter l\'enregistrement de cette session.';
+  static String messageForApiException(
+    ApiException exception, {
+    String? operation,
+  }) {
+    switch (exception.statusCode) {
+      case 502:
+        return 'Activez votre caméra';
+      case 409:
+        if (operation == 'stop') {
+          return 'Aucun enregistrement en cours';
+        }
+        return 'Enregistrement déjà en cours';
+      case 403:
+        if (operation == 'start') {
+          return 'Action non autorisée : seule la personne filmée peut démarrer son enregistrement.';
+        }
+        return 'Vous n\'êtes pas autorisé à effectuer cette action.';
+      case 422:
+        return 'Identifiant du participant manquant ou invalide.';
+      default:
+        return exception.message;
     }
-    return exception.message;
   }
 
-  void _syncPolling() {
-    final pendingStatus = state?.isPending == true ? state!.status : null;
-    if (pendingStatus != _trackedPendingStatus) {
-      _pendingTimeoutTimer?.cancel();
-      _trackedPendingStatus = pendingStatus;
-      pendingTimedOut = false;
-      _pendingSince = pendingStatus == null ? null : DateTime.now();
-      if (pendingStatus != null) {
-        successfulStatusChecks = 0;
-        failedStatusChecks = 0;
-        _pendingTimeoutTimer = Timer(
-          pendingConfirmationTimeout,
-          _onPendingConfirmationTimeout,
-        );
-      }
-    }
+  String _errorMessage(ApiException exception, {String? operation}) =>
+      messageForApiException(exception, operation: operation);
 
-    final pending = pendingStatus != null;
-    final shouldPoll = (pending && !pendingTimedOut) || isRecording;
-    if (shouldPoll) {
-      _pollTimer ??= Timer.periodic(
-        pollInterval,
-        (_) => unawaited(load(silent: true)),
-      );
+  void _syncActiveTimestamp(RecordingState? next) {
+    if (next == null || !next.isActive) {
+      _activeSince = null;
+      return;
+    }
+    if (next.startedAt != null) {
+      _activeSince = next.startedAt;
     } else {
-      _pollTimer?.cancel();
-      _pollTimer = null;
+      _activeSince ??= DateTime.now();
     }
-  }
-
-  void _onPendingConfirmationTimeout() {
-    if (_disposed || state?.isPending != true) return;
-    pendingTimedOut = true;
-    _pendingTimeoutTimer = null;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    final action = state!.isStarting ? 'démarrage' : 'arrêt';
-    error =
-        "Le serveur n'a pas confirmé le $action après "
-        '${pendingConfirmationTimeout.inSeconds} secondes. '
-        "Vérifiez l'état avant de relancer l'opération.";
-    debugPrint(
-      '[Recording] confirmation timeout room=$roomName '
-      'status=${state!.rawStatus} after=${pendingConfirmationTimeout.inSeconds}s',
-    );
-    _notify();
   }
 
   void _notify() {
@@ -368,10 +450,7 @@ class RecordingController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    _pendingTimeoutTimer?.cancel();
-    _pendingTimeoutTimer = null;
+    stopPolling();
     super.dispose();
   }
 }

@@ -143,64 +143,142 @@ void main() {
       expect(lastResult, isTrue);
     });
 
-    testWidgets('RecordingControls respecte des cibles tactiles >= 48x48 dp', (tester) async {
+    testWidgets('RecordingControls respecte des cibles tactiles >= 48x48 dp et bascule Enregistrer / Arrêter', (tester) async {
       final controller = RecordingController(
         roomName: 'session-test',
+        participantIdentity: 'athlete-1',
         canControl: true,
+        autoPoll: false,
       );
       addTearDown(controller.dispose);
+
+      // État initial : bouton « Enregistrer ma séance » >= 48 dp
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: RecordingControls(
+                controller: controller,
+                showActions: true,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final startLabelFinder = find.text('Enregistrer ma séance');
+      expect(startLabelFinder, findsOneWidget);
+      final startButtonRect = tester.getRect(
+        find.ancestor(
+          of: startLabelFinder,
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      expect(startButtonRect.width, greaterThanOrEqualTo(48));
+      expect(startButtonRect.height, greaterThanOrEqualTo(48));
+
+      // État actif : bouton « Arrêter » >= 48 dp + bandeau « Vous êtes enregistré »
       controller.state = RecordingState.fromJson({
         'room_name': 'session-test',
+        'participant_identity': 'athlete-1',
         'status': 'recording',
       });
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: Center(
-              child: RecordingControls(
-                controller: controller,
-                showActions: true,
-              ),
+            body: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ActiveRecordingBanner(controller: controller),
+                RecordingControls(
+                  controller: controller,
+                  showActions: true,
+                ),
+              ],
             ),
           ),
         ),
       );
 
-      final stopFinder = find.byIcon(Icons.stop_circle_rounded);
-      expect(stopFinder, findsOneWidget);
-      final stopButtonFinder = find.ancestor(
-        of: stopFinder,
-        matching: find.byType(IconButton),
-      );
-      final size = tester.getSize(stopButtonFinder);
-      expect(size.width, greaterThanOrEqualTo(48));
-      expect(size.height, greaterThanOrEqualTo(48));
-
-      // Cas état indisponible -> bouton refresh >= 48x48
-      controller.state = null;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: RecordingControls(
-                controller: controller,
-                showActions: true,
-              ),
-            ),
-          ),
+      expect(find.text('Vous êtes enregistré'), findsOneWidget);
+      final stopLabelFinder = find.text('Arrêter');
+      expect(stopLabelFinder, findsOneWidget);
+      final stopButtonRect = tester.getRect(
+        find.ancestor(
+          of: stopLabelFinder,
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
         ),
       );
+      expect(stopButtonRect.width, greaterThanOrEqualTo(48));
+      expect(stopButtonRect.height, greaterThanOrEqualTo(48));
 
-      final refreshFinder = find.byIcon(Icons.refresh_rounded);
-      expect(refreshFinder, findsOneWidget);
-      final refreshButtonFinder = find.ancestor(
-        of: refreshFinder,
-        matching: find.byType(IconButton),
-      );
-      final refreshSize = tester.getSize(refreshButtonFinder);
-      expect(refreshSize.width, greaterThanOrEqualTo(48));
-      expect(refreshSize.height, greaterThanOrEqualTo(48));
+      // Arrêt (ex: par le coach) : l'indicateur disparaît
+      controller.state = RecordingState.fromJson({
+        'room_name': 'session-test',
+        'participant_identity': 'athlete-1',
+        'status': 'stopped',
+      });
+      await tester.pump();
+      expect(find.text('Vous êtes enregistré'), findsNothing);
     });
+
+    testWidgets(
+      'RecordingRequestDialog gère Accepter, Refuser et le timeout de 60 s sans réponse',
+      (tester) async {
+        bool? result;
+
+        // 1. Accepter -> true
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    result = await RecordingControls.showRecordingRequestDialog(
+                      ctx,
+                    );
+                  },
+                  child: const Text('Ouvrir'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Ouvrir'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Votre coach souhaite enregistrer cette séance'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Accepter'));
+        await tester.pumpAndSettle();
+        expect(result, isTrue);
+
+        // 2. Refuser -> false
+        await tester.tap(find.text('Ouvrir'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Refuser'));
+        await tester.pumpAndSettle();
+        expect(result, isFalse);
+
+        // 3. Timeout 60 s -> ferme la boîte de dialogue avec null
+        result = true;
+        await tester.tap(find.text('Ouvrir'));
+        await tester.pump();
+        expect(
+          find.text('Votre coach souhaite enregistrer cette séance'),
+          findsOneWidget,
+        );
+        await tester.pump(const Duration(seconds: 60));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Votre coach souhaite enregistrer cette séance'),
+          findsNothing,
+        );
+        expect(result, isNull);
+      },
+    );
   });
 }

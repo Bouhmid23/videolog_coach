@@ -17,6 +17,7 @@ import '../core/call_foreground_service.dart';
 import '../core/pip_service.dart';
 import '../data/ball_marker.dart';
 import '../data/glasses_message.dart';
+import '../data/recording_state.dart';
 import '../data/remote_posture.dart';
 import '../data/remote_telemetry.dart';
 import '../data/telemetry_codec.dart';
@@ -47,6 +48,7 @@ class RoomViewModel extends ChangeNotifier {
 
   // ── Callbacks & lifecycle ──
   void Function(DisconnectReason? reason)? _onDisconnected;
+  void Function(RecordingRequestMessage request)? _onRecordingRequest;
   bool _disposed = false;
 
   // ── Room references ──
@@ -207,6 +209,7 @@ class RoomViewModel extends ChangeNotifier {
     UserRole role = UserRole.trainee,
     Map<String, String> knownParticipantNames = const {},
     void Function(DisconnectReason? reason)? onDisconnected,
+    void Function(RecordingRequestMessage request)? onRecordingRequest,
   }) async {
     if (_disposed) return;
     _room = room;
@@ -216,6 +219,7 @@ class RoomViewModel extends ChangeNotifier {
       knownParticipantNames,
     );
     _onDisconnected = onDisconnected;
+    _onRecordingRequest = onRecordingRequest;
 
     unawaited(WakelockPlus.enable());
 
@@ -311,6 +315,11 @@ class RoomViewModel extends ChangeNotifier {
           return;
         }
 
+        if (event.topic == kRecordingRequestTopic) {
+          _handleRecordingRequest(participant, event.data, event.topic);
+          return;
+        }
+
         if (event.topic == 'telemetry') {
           final telemetry = TelemetryCodec.decode(event.data, receivedAt: DateTime.now());
           if (telemetry != null) {
@@ -326,6 +335,68 @@ class RoomViewModel extends ChangeNotifier {
           debugPrint('Failed to decode data: $err');
         }
       });
+  }
+
+  void _handleRecordingRequest(
+    Participant participant,
+    List<int> data,
+    String? topic,
+  ) {
+    if (_role.isCoach) return;
+    final request = RecordingRequestMessage.tryParseBytes(
+      data,
+      senderIdentity: participant.identity,
+      topic: topic,
+    );
+    if (request == null) {
+      debugPrint(
+        '[Recording] recording_request invalide ignoré '
+        'from=${participant.identity}',
+      );
+      return;
+    }
+    debugPrint(
+      '[Recording] recording_request reçu id=${request.id} '
+      'from=${request.senderIdentity} ts=${request.ts}',
+    );
+    unawaited(HapticFeedback.mediumImpact());
+    _onRecordingRequest?.call(request);
+  }
+
+  Future<bool> sendRecordingResponse({
+    required String requestId,
+    required bool accepted,
+    required String destinationIdentity,
+  }) async {
+    final local = _room?.localParticipant;
+    final target = destinationIdentity.trim();
+    final trimmedId = requestId.trim();
+    if (local == null || target.isEmpty || trimmedId.isEmpty) {
+      return false;
+    }
+    final bytes = RecordingResponseMessage(
+      requestId: trimmedId,
+      accepted: accepted,
+    ).toUtf8Bytes();
+    try {
+      await local.publishData(
+        bytes,
+        reliable: true,
+        topic: kRecordingResponseTopic,
+        destinationIdentities: <String>[target],
+      );
+      debugPrint(
+        '[Recording] recording_response publié request_id=$trimmedId '
+        'accepted=$accepted to=$target',
+      );
+      return true;
+    } catch (error) {
+      debugPrint(
+        '[Recording] Échec publication recording_response '
+        'request_id=$trimmedId to=$target error=$error',
+      );
+      return false;
+    }
   }
 
   void _handleGlassesMessage(Object? data) {
@@ -367,6 +438,22 @@ class RoomViewModel extends ChangeNotifier {
       final data = jsonDecode(decoded);
       if (data is! Map) return;
       final map = Map<String, dynamic>.from(data);
+
+      if (topic == kRecordingRequestTopic ||
+          map['type'] == kRecordingRequestTopic) {
+        if (!_role.isCoach) {
+          final request = RecordingRequestMessage.tryParseJson(
+            decoded,
+            senderIdentity: participant.identity,
+            topic: topic,
+          );
+          if (request != null) {
+            unawaited(HapticFeedback.mediumImpact());
+            _onRecordingRequest?.call(request);
+          }
+        }
+        return;
+      }
 
       if (topic == 'telemetry' || map['type'] == 'telemetry') {
         final telemetry = RemoteTelemetry.tryParse(map);

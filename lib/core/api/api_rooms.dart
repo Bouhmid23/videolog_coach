@@ -78,39 +78,83 @@ mixin _ApiRoomsMixin on _ApiClientBase {
 
   Future<RecordingState> requestStartRecording(
     String roomName, {
-    String layout = 'grid',
+    required String participant,
   }) async {
+    final trimmedParticipant = participant.trim();
+    if (trimmedParticipant.isEmpty) {
+      throw const ApiException(422, 'Identifiant du participant manquant.');
+    }
     final body = await _send(
       'POST',
       '/mobile/rooms/${Uri.encodeComponent(roomName)}/recording/start',
-      query: {'layout': layout},
+      query: {'participant': trimmedParticipant},
     );
-    return _recordingFrom(body, roomName);
+    return _recordingFrom(
+      body,
+      roomName,
+      fallbackParticipant: trimmedParticipant,
+    );
   }
 
-  Future<RecordingState> requestStopRecording(String roomName) async {
+  Future<RecordingState> requestStopRecording(
+    String roomName, {
+    required String participant,
+  }) async {
+    final trimmedParticipant = participant.trim();
+    if (trimmedParticipant.isEmpty) {
+      throw const ApiException(422, 'Identifiant du participant manquant.');
+    }
     final body = await _send(
       'POST',
       '/mobile/rooms/${Uri.encodeComponent(roomName)}/recording/stop',
+      query: {'participant': trimmedParticipant},
     );
-    return _recordingFrom(body, roomName);
+    return _recordingFrom(
+      body,
+      roomName,
+      fallbackParticipant: trimmedParticipant,
+    );
   }
 
-  Future<RecordingState> fetchRecording(String roomName) async {
+  Future<List<RecordingState>> fetchRecordings(String roomName) async {
     final body = await _send(
       'GET',
-      '/mobile/rooms/${Uri.encodeComponent(roomName)}/recording',
+      '/mobile/rooms/${Uri.encodeComponent(roomName)}/recordings',
     );
-    return _recordingFrom(body, roomName);
+    final rawRoom = (body['room_name'] as String?)?.trim();
+    final resolvedRoomName = (rawRoom != null && rawRoom.isNotEmpty)
+        ? rawRoom
+        : roomName;
+    final rawList = body['recordings'];
+    if (rawList is! List) return const [];
+    return rawList
+        .whereType<Map>()
+        .map(
+          (item) => _recordingFrom(
+            Map<String, dynamic>.from(item),
+            resolvedRoomName,
+          ),
+        )
+        .toList();
   }
 
   static RecordingState _recordingFrom(
     Map<String, dynamic> body,
-    String fallbackRoomName,
-  ) {
-    final normalized = Map<String, dynamic>.from(body);
+    String fallbackRoomName, {
+    String? fallbackParticipant,
+  }) {
+    final nested = body['recording'];
+    final normalized = nested is Map
+        ? Map<String, dynamic>.from(nested)
+        : Map<String, dynamic>.from(body);
     if ((normalized['room_name'] as String?)?.isEmpty ?? true) {
       normalized['room_name'] = fallbackRoomName;
+    }
+    if (fallbackParticipant != null &&
+        fallbackParticipant.isNotEmpty &&
+        ((normalized['participant_identity'] as String?)?.isEmpty ?? true) &&
+        ((normalized['participant'] as String?)?.isEmpty ?? true)) {
+      normalized['participant_identity'] = fallbackParticipant;
     }
     return RecordingState.fromJson(normalized);
   }
