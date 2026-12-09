@@ -18,7 +18,6 @@ import '../utils/ui_utils.dart';
 import 'marker_overlay.dart';
 import 'no_video.dart';
 import 'pose_overlay.dart';
-import 'recording_controls.dart';
 
 /// Classe représentant une piste de participant avec ses données associées
 abstract class ParticipantWidget extends StatefulWidget {
@@ -79,6 +78,7 @@ abstract class ParticipantWidget extends StatefulWidget {
         poseAside: poseAside,
         showDataHud: showDataHud,
         infoAtTop: infoAtTop,
+        recordingController: recordingController,
         onTap: onTap,
         onDoubleTap: onDoubleTap,
         onSwipeLeft: onSwipeLeft,
@@ -220,6 +220,7 @@ class RemoteParticipantWidget extends ParticipantWidget {
     super.poseAside,
     super.showDataHud,
     super.infoAtTop,
+    super.recordingController,
     super.onTap,
     super.onDoubleTap,
     super.onSwipeLeft,
@@ -555,55 +556,30 @@ abstract class _ParticipantWidgetState<T extends ParticipantWidget>
     final controller = widget.recordingController;
     final isLocal = widget.participant is LocalParticipant;
 
-    Widget buildInfo({Widget? trailing, bool showConnectionStatus = true}) {
-      final usePrimaryDataHud = widget.showDataHud && !isScreenShare;
-      return ParticipantInfoWidget(
-        title: widget.showNameBadge ? _resolvedParticipantName : null,
-        titleContent: usePrimaryDataHud
-            ? DataHud(
-                telemetry: widget.telemetry,
-                telemetryListenable: widget.telemetryListenable,
-                showValues: true,
-                transparent: true,
-                compact: true,
-                showToggle: false,
-                outdoorSunMode: widget.outdoorSunMode,
-              )
-            : null,
-        audioAvailable:
-            audioPublication?.muted == false &&
-            audioPublication?.subscribed == true,
-        connectionQuality: widget.participant.connectionQuality,
-        isScreenShare: isScreenShare,
-        enabledE2EE: widget.participant.isEncrypted,
-        isLocal: isLocal,
-        isTop: widget.infoAtTop,
-        trailing: trailing,
-        showConnectionStatus: showConnectionStatus,
-        outdoorSunMode: widget.outdoorSunMode,
-      );
-    }
-
-    final Widget info;
-    if (isLocal && controller != null) {
-      info = AnimatedBuilder(
-        animation: controller,
-        builder: (context, _) {
-          final showRecordingBadge =
-              controller.isRecording ||
-              controller.isPending ||
-              controller.loading;
-          return buildInfo(
-            trailing: showRecordingBadge
-                ? RecordingControls(controller: controller, showActions: false)
-                : null,
-            showConnectionStatus: true,
-          );
-        },
-      );
-    } else {
-      info = buildInfo();
-    }
+    final info = ParticipantInfoWidget(
+      title: widget.showNameBadge ? _resolvedParticipantName : null,
+      titleContent: widget.showDataHud && !isScreenShare
+          ? DataHud(
+              telemetry: widget.telemetry,
+              telemetryListenable: widget.telemetryListenable,
+              showValues: true,
+              transparent: true,
+              compact: true,
+              showToggle: false,
+              outdoorSunMode: widget.outdoorSunMode,
+            )
+          : null,
+      audioAvailable:
+          audioPublication?.muted == false &&
+          audioPublication?.subscribed == true,
+      connectionQuality: widget.participant.connectionQuality,
+      isScreenShare: isScreenShare,
+      enabledE2EE: widget.participant.isEncrypted,
+      isLocal: isLocal,
+      isTop: widget.infoAtTop,
+      showConnectionStatus: true,
+      outdoorSunMode: widget.outdoorSunMode,
+    );
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -612,7 +588,24 @@ abstract class _ParticipantWidgetState<T extends ParticipantWidget>
     );
 
     if (!widget.infoAtTop) return content;
-    return SafeArea(bottom: false, child: content);
+    if (controller == null) {
+      return SafeArea(bottom: false, child: content);
+    }
+    return SafeArea(
+      bottom: false,
+      child: AnimatedBuilder(
+        animation: controller,
+        builder: (context, child) {
+          return AnimatedPadding(
+            duration: UIUtils.animationDurationFast,
+            curve: UIUtils.animationCurve,
+            padding: EdgeInsets.only(top: controller.isRecording ? 34 : 0),
+            child: child,
+          );
+        },
+        child: content,
+      ),
+    );
   }
 }
 

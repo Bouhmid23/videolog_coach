@@ -1,9 +1,15 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:videolog_coach/core/ble_sensor_service.dart';
 import 'package:videolog_coach/core/ble_telemetry_service.dart';
 import 'package:videolog_coach/data/athlete_profile.dart';
+import 'package:videolog_coach/data/glasses_chrono.dart';
+import 'package:videolog_coach/data/glasses_message.dart';
+import 'package:videolog_coach/data/user_role.dart';
+import 'package:videolog_coach/viewmodels/room/engo_status_reporter.dart';
 import 'package:videolog_coach/viewmodels/room/room_telemetry_coordinator.dart';
 
 Position _pos({
@@ -90,23 +96,319 @@ void main() {
     });
   });
 
-  group('EngoGlassesDisplayService', () {
-    test('décode une trame TX de batterie ActiveLook (0x05) et émet SportMetrics', () async {
+  group('EngoGlassesDisplayService — trames ActiveLook, pictos, chrono & priorités', () {
+    test('décode une trame TX de batterie ActiveLook (0x05) et cfgList (0xD3) multi-fragments', () async {
       final service = EngoGlassesDisplayService(
         gattWriter: (_, _) async {},
       );
       final batteries = <int?>[];
-      final sub = service.metricsStream.listen((m) => batteries.add(m.battery));
+      final diagnostics = <String>[];
+      final subBat = service.metricsStream.listen((m) => batteries.add(m.battery));
+      final subDiag = service.diagnosticStream.listen(diagnostics.add);
 
       // Trame ActiveLook [0xFF, cmd=0x05, fmt=0x00, len=0x06, battery=82, 0xAA]
       service.handleTxFrameBytes([0xFF, 0x05, 0x00, 0x06, 82, 0xAA]);
+
+      // Trame cfgList (0xD3) avec "ALooK\0" + size(4B) + version=11(4B) + usg=1 + inst=1 + isSystem=1
+      final cfgData = <int>[
+        ...'ALooK'.codeUnits,
+        0x00,
+        0x00, 0x01, 0x20, 0x00, // size = 73728
+        0x00, 0x00, 0x00, 0x0B, // version = 11
+        0x01, // usgCnt
+        0x01, // installCnt
+        0x01, // isSystem = true
+      ];
+      final cfgFrame = <int>[0xFF, 0xD3, 0x00, 5 + cfgData.length, ...cfgData, 0xAA];
+      // Envoi en 2 fragments BLE
+      service.handleTxFrameBytes(cfgFrame.sublist(0, 8));
+      service.handleTxFrameBytes(cfgFrame.sublist(8));
+
       await Future<void>.delayed(Duration.zero);
 
       expect(batteries, [82]);
+      expect(service.lastConfigs, hasLength(1));
+      expect(service.lastConfigs.single.name, 'ALooK');
+      expect(service.lastConfigs.single.version, 11);
+      expect(service.lastConfigs.single.isSystem, isTrue);
+      expect(diagnostics.any((d) => d.contains('ALooK')), isTrue);
 
-      await sub.cancel();
+      await subBat.cancel();
+      await subDiag.cancel();
       await service.dispose();
     });
+
+    test('isSessionReadyForCoach vaut true uniquement si connecté ET session démarrée', () async {
+      final service = EngoGlassesDisplayService(gattWriter: (_, _) async {});
+      expect(service.isSessionReadyForCoach, isFalse);
+
+      // Connecté en BLE mais l'utilisateur n'a pas encore cliqué sur "Commencer la session"
+      service.debugConfigureSession(
+        deviceId: 'engo-1',
+        displaySessionActive: false,
+      );
+      expect(service.isSessionReadyForCoach, isFalse);
+
+      // Session démarrée
+      service.debugConfigureSession(
+        deviceId: 'engo-1',
+        displaySessionActive: true,
+      );
+      expect(service.isSessionReadyForCoach, isTrue);
+
+      // Déconnecté
+      await service.disconnect();
+      expect(service.isSessionReadyForCoach, isFalse);
+      await service.dispose();
+    });
+
+    test('showIcon envoie imgDisplay (0x42) pour un picto fixe, animDisplay (0x97) pour une animation, et respecte les 500 ms anti-spam', () async {
+      final sentFrames = <List<int>>[];
+      var now = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      final service = EngoGlassesDisplayService(
+        gattWriter: (_, bytes) async => sentFrames.add(List<int>.from(bytes)),
+        wallClock: () => now,
+      )..debugConfigureSession(deviceId: 'engo-1', displaySessionActive: true);
+
+      // 1. Picto statique congrats (img 66, centré à x=112, y=88)
+      final shownStatic = await service.showIcon(
+        GlassesIcon.congrats,
+        const Duration(seconds: 3),
+      );
+      expect(shownStatic, isTrue);
+      expect(
+        sentFrames.any(
+          (f) =>
+              f[1] == 0x42 &&
+              f[4] == 66 &&
+              f[6] == 112 &&
+              f[8] == 88,
+        ),
+        isTrue,
+      );
+
+      // 2. Envoi immédiat (< 500 ms) refusé par l'anti-spam partagé avec showMessage
+      now = now.add(const Duration(milliseconds: 200));
+      expect(
+        await service.showMessage(const ['Bravo'], const Duration(seconds: 2)),
+        isFalse,
+      );
+
+      // 3. Après >= 500 ms : animation target (anim 10, centrée à x=101, y=78)
+      now = now.add(const Duration(milliseconds: 400));
+      sentFrames.clear();
+      final shownAnim = await service.showIcon(
+        GlassesIcon.target,
+        const Duration(seconds: 3),
+      );
+      expect(shownAnim, isTrue);
+      expect(
+        sentFrames.any(
+          (f) =>
+              f[1] == 0x97 &&
+              f[4] == 1 && // handlerId
+              f[5] == 10 && // animId = 10
+              f[8] == 0xFF && // repeat infini pendant TTL
+              f[10] == 101 && // x centré
+              f[12] == 78, // y centré
+        ),
+        isTrue,
+      );
+
+      await service.dispose();
+    });
+
+    testWidgets(
+      'priorité texte/picto > chrono > HUD : le chrono tourne en tâche de fond pendant un message puis réapparaît à jour',
+      (tester) async {
+        final sentFrames = <List<int>>[];
+        var monoMs = 0;
+        var wall = DateTime.utc(2026, 6, 1, 12, 0, 0);
+        var completedCount = 0;
+        var overlayDismissedCount = 0;
+
+        final chrono = GlassesChrono(nowMs: () => monoMs);
+        final service = EngoGlassesDisplayService(
+          gattWriter: (_, bytes) async => sentFrames.add(List<int>.from(bytes)),
+          chrono: chrono,
+          wallClock: () => wall,
+        )
+          ..onChronoCompleted = (() => completedCount++)
+          ..onOverlayDismissed = (() => overlayDismissedCount++)
+          ..debugConfigureSession(
+            deviceId: 'engo-1',
+            displaySessionActive: true,
+          );
+
+        // 1. Démarrage d'un décompte de 10 s -> layoutDisplay (0x62, layout 11, "00:10")
+        await service.startChrono(GlassesChronoMode.down, valueMs: 10000);
+
+        expect(
+          sentFrames.any(
+            (f) =>
+                f[1] == 0x62 &&
+                f[4] == kActiveLookLayoutChronoFull &&
+                String.fromCharCodes(f.sublist(5, f.length - 1)) == '00:10',
+          ),
+          isTrue,
+        );
+
+        // 2. Tant que le chrono est actif, le HUD télémétrique est suspendu
+        sentFrames.clear();
+        await service.displayMetrics(
+          'engo-1',
+          distanceMiles: 1.5,
+          bpm: 150,
+          kcal: 120,
+          cadence: 85,
+        );
+        expect(sentFrames, isEmpty);
+
+        // 3. À t = 2 s, un message texte du coach (TTL = 3 s) prend la priorité sur le chrono
+        monoMs = 2000;
+        wall = wall.add(const Duration(seconds: 2));
+        await tester.pump(const Duration(seconds: 2));
+        sentFrames.clear();
+
+        await service.showMessage(const ['Allez'], const Duration(seconds: 3));
+        expect(sentFrames.any((f) => f[1] == 0x37), isTrue); // txtDisplay
+
+        // 4. Pendant les 3 s du message (t = 3 s, t = 4 s), le chrono ne réécrit PAS sur l'écran
+        sentFrames.clear();
+        monoMs = 4000;
+        wall = wall.add(const Duration(seconds: 2));
+        await tester.pump(const Duration(seconds: 2));
+        expect(sentFrames.where((f) => f[1] == 0x62), isEmpty);
+
+        // 5. À t = 5 s (expiration du TTL de 3 s du message), le chrono réapparaît immédiatement à "00:05"
+        monoMs = 5000;
+        wall = wall.add(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          sentFrames.any(
+            (f) =>
+                f[1] == 0x62 &&
+                String.fromCharCodes(f.sublist(5, f.length - 1)) == '00:05',
+          ),
+          isTrue,
+        );
+
+        // 6. À t = 10 s, le décompte atteint 00:00 -> alerte sonore unique + affichage figé à "00:00"
+        sentFrames.clear();
+        for (var step = 6; step <= 10; step++) {
+          monoMs = step * 1000;
+          wall = wall.add(const Duration(seconds: 1));
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(completedCount, 1);
+        expect(service.chrono.state, GlassesChronoState.done);
+        expect(
+          sentFrames.any(
+            (f) =>
+                f[1] == 0x62 &&
+                String.fromCharCodes(f.sublist(5, f.length - 1)) == '00:00',
+          ),
+          isTrue,
+        );
+
+        // 7. stopChrono efface l'écran, notifie onOverlayDismissed et rend la main au HUD
+        sentFrames.clear();
+        await service.stopChrono();
+        expect(overlayDismissedCount, 1);
+        expect(service.isChronoActive, isFalse);
+
+        sentFrames.clear();
+        await service.displayMetrics(
+          'engo-1',
+          distanceMiles: 1.5,
+          bpm: 150,
+          kcal: 120,
+          cadence: 85,
+        );
+        expect(sentFrames.any((f) => f[1] == 0x37), isTrue);
+
+        await service.dispose();
+      },
+    );
+  });
+
+  group('EngoStatusReporter (topic LiveKit engo_status)', () {
+    testWidgets(
+      'publie à l\'entrée, aux transitions (connecté + session démarrée), toutes les 10 s, et jamais côté coach',
+      (tester) async {
+        final published = <({String topic, bool reliable, Map<String, dynamic> payload})>[];
+        var clockMs = 1793189700000;
+        final ble = EngoGlassesDisplayService(gattWriter: (_, _) async {});
+
+        final reporter = EngoStatusReporter(
+          bleService: ble,
+          isRoomConnected: () => true,
+          nowMs: () => clockMs,
+          customPublisher: (bytes, {required reliable, required topic}) async {
+            published.add((
+              topic: topic,
+              reliable: reliable,
+              payload: jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
+            ));
+          },
+        );
+
+        // 1. Côté coach : aucune publication
+        reporter.start(role: UserRole.coach);
+        await tester.pump(const Duration(seconds: 25));
+        expect(published, isEmpty);
+
+        // 2. Côté trainee : publication immédiate à l'entrée avec connected=false
+        reporter.start(role: UserRole.trainee);
+        await tester.pump();
+        expect(published, hasLength(1));
+        expect(published.last.topic, kEngoStatusTopic);
+        expect(published.last.reliable, isTrue);
+        expect(published.last.payload, {
+          'v': 1,
+          'connected': false,
+          'ts': 1793189700000,
+        });
+
+        // 3. Connexion BLE seule (sans clic sur "Commencer la session") -> reste false, pas de transition
+        clockMs += 2000;
+        ble.debugConfigureSession(
+          deviceId: 'engo-1',
+          displaySessionActive: false,
+        );
+        await tester.pump();
+        expect(published, hasLength(1));
+
+        // 4. Démarrage de la session lunettes -> publication immédiate connected=true
+        clockMs += 1000;
+        ble.debugConfigureSession(
+          deviceId: 'engo-1',
+          displaySessionActive: true,
+        );
+        await tester.pump();
+        expect(published, hasLength(2));
+        expect(published.last.payload['connected'], isTrue);
+
+        // 5. Heartbeat périodique toutes les 10 secondes
+        clockMs += 10000;
+        await tester.pump(const Duration(seconds: 10));
+        expect(published, hasLength(3));
+        expect(published.last.payload['connected'], isTrue);
+
+        // 6. Arrêt de la session lunettes -> publication immédiate connected=false
+        clockMs += 1000;
+        ble.debugConfigureSession(
+          deviceId: 'engo-1',
+          displaySessionActive: false,
+        );
+        await tester.pump();
+        expect(published, hasLength(4));
+        expect(published.last.payload['connected'], isFalse);
+
+        reporter.dispose();
+        await ble.dispose();
+      },
+    );
   });
 
   group('Filtrage GPS anti-dérive & assainissement de vitesse', () {

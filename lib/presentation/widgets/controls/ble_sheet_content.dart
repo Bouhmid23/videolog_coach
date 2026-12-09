@@ -7,6 +7,7 @@ import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import '../../../core/ble_telemetry_service.dart';
 import '../../../theme.dart';
 import '../../utils/ui_utils.dart';
+import 'engo_diagnostic_sheet.dart';
 import 'glasses_icon.dart';
 
 class BleSheetContent extends StatefulWidget {
@@ -165,6 +166,29 @@ class _BleSheetContentState extends State<BleSheetContent> {
                       if (_connectedDeviceId != null) ...[
                         const SizedBox(height: 8),
                         _buildSessionSection(),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => showModalBottomSheet<void>(
+                              context: context,
+                              backgroundColor: Colors.transparent,
+                              isScrollControlled: true,
+                              builder: (_) => EngoDiagnosticSheet(
+                                bleService: widget.bleService,
+                              ),
+                            ),
+                            icon: const Icon(Icons.science_rounded, size: 16),
+                            label: const Text(
+                              'Diagnostic ActiveLook',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              minimumSize: const Size(48, 36),
+                            ),
+                          ),
+                        ),
                       ],
                       const SizedBox(height: 12),
                       _buildActionRow(),

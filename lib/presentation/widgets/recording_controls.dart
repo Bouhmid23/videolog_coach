@@ -86,7 +86,7 @@ class _ActiveRecordingBannerState extends State<ActiveRecordingBanner> {
       child: Container(
         padding: EdgeInsets.symmetric(
           horizontal: widget.compact ? 8 : 14,
-          vertical: widget.compact ? 4 : 7,
+          vertical: widget.compact ? 4 : 5,
         ),
         decoration: BoxDecoration(
           color: outdoor ? Colors.black : Colors.black.withValues(alpha: 0.84),

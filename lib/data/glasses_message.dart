@@ -1,13 +1,167 @@
 import 'dart:convert';
 
-/// Message texte du coach à afficher sur les lunettes Engo (topic LiveKit `engo_message`).
+/// Topic LiveKit entrant (web → mobile) pour piloter les lunettes Engo.
+const String kEngoMessageTopic = 'engo_message';
+
+/// Topic LiveKit sortant (mobile → web) indiquant l'état des lunettes Engo.
+const String kEngoStatusTopic = 'engo_status';
+
+/// Pictos et animations disponibles dans la configuration système ActiveLook `ALooK` (v11).
+enum GlassesIcon {
+  congrats(
+    wireName: 'congrats',
+    assetId: 66,
+    width: 80,
+    height: 79,
+    isAnimation: false,
+    fallbackImageId: 66,
+  ),
+  pause(
+    wireName: 'pause',
+    assetId: 67,
+    width: 55,
+    height: 72,
+    isAnimation: false,
+    fallbackImageId: 67,
+  ),
+  heart(
+    wireName: 'heart',
+    assetId: 44,
+    width: 40,
+    height: 40,
+    isAnimation: false,
+    fallbackImageId: 44,
+  ),
+  fire(
+    wireName: 'fire',
+    assetId: 39,
+    width: 40,
+    height: 40,
+    isAnimation: false,
+    fallbackImageId: 39,
+  ),
+  chrono(
+    wireName: 'chrono',
+    assetId: 40,
+    width: 40,
+    height: 40,
+    isAnimation: false,
+    fallbackImageId: 40,
+  ),
+  success(
+    wireName: 'success',
+    assetId: 4,
+    width: 94,
+    height: 39,
+    isAnimation: true,
+    fallbackImageId: 66,
+  ),
+  target(
+    wireName: 'target',
+    assetId: 10,
+    width: 102,
+    height: 99,
+    isAnimation: true,
+    fallbackImageId: 66,
+  ),
+  end(
+    wireName: 'end',
+    assetId: 11,
+    width: 74,
+    height: 92,
+    isAnimation: true,
+    fallbackImageId: 67,
+  );
+
+  const GlassesIcon({
+    required this.wireName,
+    required this.assetId,
+    required this.width,
+    required this.height,
+    required this.isAnimation,
+    required this.fallbackImageId,
+  });
+
+  /// Nom reçu dans le champ JSON `"icon"`.
+  final String wireName;
+
+  /// Identifiant de l'image ou de l'animation dans la configuration `ALooK` v11.
+  final int assetId;
+
+  /// Largeur en pixels de la ressource dans `ALooK`.
+  final int width;
+
+  /// Hauteur en pixels de la ressource dans `ALooK`.
+  final int height;
+
+  /// `true` si la ressource est une animation (`animDisplay`), `false` pour une image (`imgDisplay`).
+  final bool isAnimation;
+
+  /// Identifiant d'image de repli dans `ALooK` si l'animation n'est pas affichable.
+  final int fallbackImageId;
+
+  /// Abscisse centrée sur l'afficheur ActiveLook (304 × 256 px).
+  int get centeredX => (GlassesLayout.displayW - width) ~/ 2;
+
+  /// Ordonnée centrée sur l'afficheur ActiveLook (304 × 256 px).
+  int get centeredY => (GlassesLayout.displayH - height) ~/ 2;
+
+  static GlassesIcon? tryFromWire(Object? raw) {
+    if (raw is! String) return null;
+    for (final value in GlassesIcon.values) {
+      if (value.wireName == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Actions de pilotage du chrono du coach (`type: "chrono"`).
+enum GlassesChronoAction {
+  start('start'),
+  pause('pause'),
+  resume('resume'),
+  stop('stop');
+
+  const GlassesChronoAction(this.wireName);
+
+  final String wireName;
+
+  static GlassesChronoAction? tryFromWire(Object? raw) {
+    if (raw is! String) return null;
+    for (final value in GlassesChronoAction.values) {
+      if (value.wireName == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Mode de comptage du chrono du coach (`action: "start"`).
+enum GlassesChronoMode {
+  down('down'),
+  up('up');
+
+  const GlassesChronoMode(this.wireName);
+
+  final String wireName;
+
+  static GlassesChronoMode? tryFromWire(Object? raw) {
+    if (raw is! String) return null;
+    for (final value in GlassesChronoMode.values) {
+      if (value.wireName == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Message du coach à destination des lunettes Engo (topic LiveKit `engo_message`).
 ///
-/// ```json
-/// {"v":1,"id":"coach-abc","type":"text","text":"Allez, plus vite !","ttl":5000,"ts":1793189739144}
-/// ```
-class GlassesMessage {
+/// Enveloppe commune : `{"v":1,"id":"…","type":"text"|"icon"|"chrono","ts":<ms epoch>}`.
+/// Tout message invalide ou de type inconnu est ignoré (`tryParse` retourne `null`).
+sealed class GlassesMessage {
   static const int formatVersion = 1;
   static const String textType = 'text';
+  static const String iconType = 'icon';
+  static const String chronoType = 'chrono';
 
   /// Taille maximale du message reçu (octets).
   static const int maxMessageBytes = 1024;
@@ -20,17 +174,16 @@ class GlassesMessage {
   static const int minTtlMs = 1000;
   static const int maxTtlMs = 10000;
 
+  /// Valeur maximale du chrono en millisecondes (`99:59` = 5 999 000 ms).
+  static const int maxChronoValueMs = 5999000;
+
   const GlassesMessage({
     required this.id,
-    required this.text,
-    required this.ttl,
+    this.ts,
   });
 
   final String id;
-
-  /// Texte brut, tronqué à [maxChars].
-  final String text;
-  final Duration ttl;
+  final int? ts;
 
   /// Décode et valide un message ; `null` si le message est invalide (ignoré sans erreur).
   static GlassesMessage? tryParse(Object? data) {
@@ -44,25 +197,210 @@ class GlassesMessage {
       return null;
     }
     if (json is! Map<String, dynamic>) return null;
-    if (json['v'] != formatVersion || json['type'] != textType) return null;
+    if (_parseStrictInt(json['v']) != formatVersion) return null;
 
+    final rawId = json['id'];
+    if (rawId != null && rawId is! String) return null;
+    final id = rawId is String ? rawId : '';
+
+    final rawTs = json['ts'];
+    int? ts;
+    if (rawTs != null) {
+      ts = _parseStrictInt(rawTs);
+      if (ts == null || ts < 0) return null;
+    }
+
+    switch (json['type']) {
+      case textType:
+        return _parseText(json, id: id, ts: ts);
+      case iconType:
+        return _parseIcon(json, id: id, ts: ts);
+      case chronoType:
+        return _parseChrono(json, id: id, ts: ts);
+      default:
+        return null;
+    }
+  }
+
+  static int? _parseStrictInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is double && raw.isFinite && raw == raw.truncateToDouble()) {
+      return raw.toInt();
+    }
+    return null;
+  }
+
+  static Duration? _parseTtl(Object? ttlRaw) {
+    if (ttlRaw == null) {
+      return const Duration(milliseconds: defaultTtlMs);
+    }
+    if (ttlRaw is! num || !ttlRaw.isFinite) return null;
+    final clamped = ttlRaw.toInt().clamp(minTtlMs, maxTtlMs).toInt();
+    return Duration(milliseconds: clamped);
+  }
+
+  static GlassesTextMessage? _parseText(
+    Map<String, dynamic> json, {
+    required String id,
+    required int? ts,
+  }) {
     final raw = json['text'];
     if (raw is! String) return null;
     final text = raw.trim();
     if (text.isEmpty) return null;
 
-    final ttlRaw = json['ttl'];
-    final ttlMs = ttlRaw is num
-        ? ttlRaw.toInt().clamp(minTtlMs, maxTtlMs).toInt()
-        : defaultTtlMs;
-    final id = json['id'];
+    final ttl = _parseTtl(json['ttl']);
+    if (ttl == null) return null;
 
-    return GlassesMessage(
-      id: id is String ? id : '',
+    return GlassesTextMessage(
+      id: id,
+      ts: ts,
       text: text.length > maxChars ? text.substring(0, maxChars) : text,
-      ttl: Duration(milliseconds: ttlMs),
+      ttl: ttl,
     );
   }
+
+  static GlassesIconMessage? _parseIcon(
+    Map<String, dynamic> json, {
+    required String id,
+    required int? ts,
+  }) {
+    final icon = GlassesIcon.tryFromWire(json['icon']);
+    if (icon == null) return null;
+
+    final ttl = _parseTtl(json['ttl']);
+    if (ttl == null) return null;
+
+    return GlassesIconMessage(
+      id: id,
+      ts: ts,
+      icon: icon,
+      ttl: ttl,
+    );
+  }
+
+  static GlassesChronoMessage? _parseChrono(
+    Map<String, dynamic> json, {
+    required String id,
+    required int? ts,
+  }) {
+    final action = GlassesChronoAction.tryFromWire(json['action']);
+    if (action == null) return null;
+
+    if (action == GlassesChronoAction.start) {
+      final mode = GlassesChronoMode.tryFromWire(json['mode']);
+      if (mode == null) return null;
+
+      final rawValue = json['valueMs'];
+      if (mode == GlassesChronoMode.down) {
+        final parsed = _parseStrictInt(rawValue);
+        if (parsed == null || parsed < 0 || parsed > maxChronoValueMs) {
+          return null;
+        }
+        return GlassesChronoMessage(
+          id: id,
+          ts: ts,
+          action: action,
+          mode: mode,
+          valueMs: parsed,
+        );
+      }
+
+      // En mode `up`, on valide `valueMs` s'il est fourni (entier 0..5999000),
+      // mais le chrono compte toujours depuis 0 quelle que soit la valeur envoyée.
+      if (rawValue != null) {
+        final parsed = _parseStrictInt(rawValue);
+        if (parsed == null || parsed < 0 || parsed > maxChronoValueMs) {
+          return null;
+        }
+      }
+      return GlassesChronoMessage(
+        id: id,
+        ts: ts,
+        action: action,
+        mode: mode,
+        valueMs: 0,
+      );
+    }
+
+    // `pause`, `resume`, `stop` n'acceptent pas de champs `mode` ou `valueMs`.
+    if (json.containsKey('mode') || json.containsKey('valueMs')) {
+      return null;
+    }
+
+    return GlassesChronoMessage(
+      id: id,
+      ts: ts,
+      action: action,
+    );
+  }
+}
+
+/// Message texte du coach (`type: "text"`).
+final class GlassesTextMessage extends GlassesMessage {
+  const GlassesTextMessage({
+    required super.id,
+    required this.text,
+    required this.ttl,
+    super.ts,
+  });
+
+  /// Texte brut nettoyé, tronqué à [GlassesMessage.maxChars].
+  final String text;
+  final Duration ttl;
+}
+
+/// Message picto / animation du coach (`type: "icon"`).
+final class GlassesIconMessage extends GlassesMessage {
+  const GlassesIconMessage({
+    required super.id,
+    required this.icon,
+    required this.ttl,
+    super.ts,
+  });
+
+  final GlassesIcon icon;
+  final Duration ttl;
+}
+
+/// Commande de pilotage du chrono du coach (`type: "chrono"`).
+final class GlassesChronoMessage extends GlassesMessage {
+  const GlassesChronoMessage({
+    required super.id,
+    required this.action,
+    this.mode,
+    this.valueMs,
+    super.ts,
+  });
+
+  final GlassesChronoAction action;
+  final GlassesChronoMode? mode;
+  final int? valueMs;
+}
+
+/// Payload publié par le mobile sportif sur le topic LiveKit `engo_status`.
+///
+/// ```json
+/// {"v":1,"connected":true,"ts":1793189739144}
+/// ```
+class EngoStatusMessage {
+  static const int formatVersion = 1;
+
+  const EngoStatusMessage({
+    required this.connected,
+    required this.ts,
+  });
+
+  final bool connected;
+  final int ts;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'v': formatVersion,
+    'connected': connected,
+    'ts': ts,
+  };
+
+  List<int> toUtf8Bytes() => utf8.encode(jsonEncode(toJson()));
 }
 
 /// Les polices ActiveLook par défaut ne gèrent que l'ASCII : les caractères accentués sont

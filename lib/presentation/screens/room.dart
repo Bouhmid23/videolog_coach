@@ -472,23 +472,30 @@ class _RoomPageState extends State<RoomPage> with WidgetsBindingObserver {
                             outdoorSunMode: outdoorSunMode,
                           ),
                         if (_recordingController != null)
-                          Positioned(
-                            top: 0,
-                            left: 12,
-                            right: 12,
-                            child: SafeArea(
-                              bottom: false,
-                              child: Padding(
-                                padding: EdgeInsets.only(top: inPip ? 4 : 46),
-                                child: Center(
-                                  child: ActiveRecordingBanner(
-                                    controller: _recordingController!,
-                                    outdoorSunMode: outdoorSunMode,
-                                    compact: inPip,
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _showLandscapeSidebar,
+                            builder: (context, showSidebar, _) {
+                              final hasSidebar = useTwoColumns && showSidebar;
+                              return Positioned(
+                                top: 0,
+                                left: 12,
+                                right: hasSidebar ? 342 : 12,
+                                child: SafeArea(
+                                  bottom: false,
+                                  right: !hasSidebar,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Center(
+                                      child: ActiveRecordingBanner(
+                                        controller: _recordingController!,
+                                        outdoorSunMode: outdoorSunMode,
+                                        compact: inPip,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                           ),
                         if (!inPip)
                           Positioned.fill(

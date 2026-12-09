@@ -27,6 +27,7 @@ import '../utils.dart';
 import 'controls_viewmodel.dart';
 import 'marker_controller.dart';
 import 'pose_detection_viewmodel.dart';
+import 'room/engo_status_reporter.dart';
 import 'room/participant_track_manager.dart';
 import 'room/room_telemetry_coordinator.dart';
 
@@ -45,6 +46,7 @@ class RoomViewModel extends ChangeNotifier {
 
   late final RoomTelemetryCoordinator _telemetryCoordinator;
   late final ParticipantTrackManager _trackManager;
+  late final EngoStatusReporter _engoStatusReporter;
 
   // ── Callbacks & lifecycle ──
   void Function(DisconnectReason? reason)? _onDisconnected;
@@ -80,6 +82,12 @@ class RoomViewModel extends ChangeNotifier {
         }
       },
     );
+    _engoStatusReporter = EngoStatusReporter(bleService: this.bleService);
+    this.bleService.onChronoCompleted = () {
+      unawaited(BeepService.beep());
+    };
+    this.bleService.onOverlayDismissed =
+        _telemetryCoordinator.resetGlassesTimer;
   }
 
   // ── Getters délégués ──
@@ -255,6 +263,7 @@ class RoomViewModel extends ChangeNotifier {
     if (_disposed) return;
 
     _telemetryCoordinator.start(room, _role);
+    _engoStatusReporter.start(room: room, role: _role);
 
     if (_role.isTrainee) {
       _updatePoseDestinations();
@@ -272,13 +281,19 @@ class RoomViewModel extends ChangeNotifier {
     listener
       ..on<RoomDisconnectedEvent>((event) {
         debugPrint('🔌 Room disconnected: reason=${event.reason}');
+        _engoStatusReporter.stop();
         _telemetryCoordinator.stop();
         markers.clear();
         poseViewModel.stop();
         _onDisconnected?.call(event.reason);
       })
       ..on<RoomReconnectingEvent>((_) => _notifySafe())
-      ..on<RoomReconnectedEvent>((_) => _notifySafe())
+      ..on<RoomReconnectedEvent>((_) {
+        if (_role.isTrainee) {
+          unawaited(_engoStatusReporter.publishNow());
+        }
+        _notifySafe();
+      })
       ..on<LocalTrackPublishedEvent>((_) => _sortParticipants())
       ..on<LocalTrackUnpublishedEvent>((_) => _sortParticipants())
       ..on<TrackPublishedEvent>((_) => _sortParticipants())
@@ -310,7 +325,7 @@ class RoomViewModel extends ChangeNotifier {
           return;
         }
 
-        if (event.topic == 'engo_message') {
+        if (event.topic == kEngoMessageTopic) {
           _handleGlassesMessage(event.data);
           return;
         }
@@ -404,15 +419,32 @@ class RoomViewModel extends ChangeNotifier {
     final message = GlassesMessage.tryParse(data);
     if (message == null) return;
 
-    unawaited(HapticFeedback.mediumImpact());
-    final lines = wrapGlassesText(toGlassesAscii(message.text));
-    unawaited(
-      bleService.showMessage(lines, message.ttl).then((shown) {
-        if (!shown) return;
-        unawaited(BeepService.beep());
-        Timer(message.ttl, () => _telemetryCoordinator.resetGlassesTimer());
-      }),
-    );
+    switch (message) {
+      case GlassesTextMessage():
+        unawaited(HapticFeedback.mediumImpact());
+        final lines = wrapGlassesText(toGlassesAscii(message.text));
+        unawaited(
+          bleService.showMessage(lines, message.ttl).then((shown) {
+            if (!shown) return;
+            unawaited(BeepService.beep());
+          }),
+        );
+      case GlassesIconMessage():
+        unawaited(HapticFeedback.mediumImpact());
+        unawaited(
+          bleService.showIcon(message.icon, message.ttl).then((shown) {
+            if (!shown) return;
+            unawaited(BeepService.beep());
+          }),
+        );
+      case GlassesChronoMessage():
+        unawaited(
+          bleService.handleChronoMessage(message).then((applied) {
+            if (!applied) return;
+            unawaited(HapticFeedback.lightImpact());
+          }),
+        );
+    }
   }
 
   void _handleMarker(Object? data) {
@@ -510,6 +542,9 @@ class RoomViewModel extends ChangeNotifier {
     unawaited(WakelockPlus.disable());
     CallForegroundService.setOnEndCall(null);
     unawaited(CallForegroundService.stop());
+    _engoStatusReporter.dispose();
+    bleService.onChronoCompleted = null;
+    bleService.onOverlayDismissed = null;
     _telemetryCoordinator.dispose();
     unawaited(bleService.dispose());
     unawaited(sensorService.dispose());
